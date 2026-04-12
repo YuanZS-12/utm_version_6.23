@@ -1,0 +1,503 @@
+
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>KTT-18: 工业级 UAM 交通管理系统 (智能路由版)</title>
+    <script src="./Cesium/Build/Cesium/Cesium.js"></script>
+    <link href="./Cesium/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+    <style>
+        body { margin: 0; padding: 0; overflow: hidden; background-color: #000; font-family: 'Helvetica Neue', Arial, sans-serif; }
+        #cesiumContainer { width: 100vw; height: 100vh; display: block; }
+
+        /* 交互面板 UI */
+        #ui-panel {
+            position: absolute; top: 20px; left: 20px; z-index: 100;
+            background: rgba(15, 20, 25, 0.90); color: #e0e0e0;
+            padding: 20px; border-radius: 4px; width: 340px;
+            border-left: 4px solid #00ffcc; box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+            backdrop-filter: blur(10px);
+        }
+        h2 { margin-top: 0; font-size: 1.2rem; border-bottom: 1px solid #333; padding-bottom: 10px; color: #fff;}
+        .section-title { font-size: 0.75rem; color: #888; text-transform: uppercase; margin: 15px 0 5px 0; letter-spacing: 1px;}
+
+        /* 天气模块 UI */
+        .weather-box { background: rgba(255,255,255,0.05); padding: 10px; border-radius: 4px; border: 1px solid #333; }
+        #weather-level { font-weight: bold; font-size: 1.1rem; }
+        #weather-desc { font-size: 0.85rem; color: #aaa; margin-top: 5px; }
+
+        /* 路由表单 UI */
+        .input-group { margin-bottom: 10px; }
+        .input-group label { display: inline-block; width: 60px; font-size: 0.8rem; color: #aaa;}
+        .input-group input { width: 230px; background: #111; border: 1px solid #444; color: #00ffcc; padding: 5px; font-family: monospace;}
+
+        .btn { width: 100%; padding: 10px; background: rgba(0, 255, 204, 0.1); border: 1px solid #00ffcc; color: #00ffcc; font-weight: bold; cursor: pointer; transition: 0.3s; margin-top: 10px; letter-spacing: 1px;}
+        .btn:hover { background: #00ffcc; color: #000; }
+
+        #route-status { font-size: 0.8rem; color: #ffaa00; margin-top: 10px; text-align: center; }
+
+        .cesium-viewer-bottom { display: none !important; }
+    </style>
+</head>
+<body>
+
+    <div id="ui-panel">
+        <h2>KTT-18 UTM CORE</h2>
+
+        <!-- 天气风险模块 -->
+        <div class="section-title">☁️ HKO WEATHER RISK / 天气预警评估</div>
+        <div class="weather-box">
+            <div id="weather-level">LOADING...</div>
+            <div id="weather-desc">等待连接香港天文台...</div>
+        </div>
+
+        <!-- 智能路由模块 -->
+        <div class="section-title">🚁 SMART ROUTING / 智能避障规划</div>
+        <p style="font-size: 0.75rem; color: #aaa; margin-top:0;">提示: 可在地球上<b>右键点击</b>直接选点</p>
+
+        <div class="input-group">
+            <label>START</label>
+            <input type="text" id="start-coords" value="114.1500, 22.2850" placeholder="Lng, Lat">
+        </div>
+        <div class="input-group">
+            <label>END</label>
+            <input type="text" id="end-coords" value="114.1850, 22.3150" placeholder="Lng, Lat">
+        </div>
+
+        <div class="section-title">🛫 VEHICLE PARAMETERS / 飞行器走廊参数</div>
+        <div class="input-group">
+            <label>UAV ALT</label>
+            <input type="text" id="uav-alt-m" value="120" placeholder="meters">
+        </div>
+        <div class="input-group">
+            <label>UAV WIDTH</label>
+            <input type="text" id="uav-width-m" value="80" placeholder="meters">
+        </div>
+        <div class="input-group">
+            <label>eVTOL ALT</label>
+            <input type="text" id="evtol-alt-m" value="350" placeholder="meters">
+        </div>
+        <div class="input-group">
+            <label>eVTOL WIDTH</label>
+            <input type="text" id="evtol-width-m" value="150" placeholder="meters">
+        </div>
+        <div class="input-group">
+            <label>eVTOL DELAY</label>
+            <input type="text" id="evtol-delay-s" value="12" placeholder="seconds">
+        </div>
+
+        <button class="btn" onclick="generateRoute()">GENERATE ROUTE 🚀</button>
+        <div id="route-status">Waiting for input...</div>
+        <div id="conflict-status">UAM CONFLICT: --</div>
+    </div>
+
+    <div id="cesiumContainer"></div>
+
+    <script>
+
+        Cesium.Ion.defaultAccessToken = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJqdGkiOiJjMjdmNzhjNS1lOTNmLTQ2ZmYtYjg5Yy04MDA1ZDNhMDM4YzkiLCJpZCI6NDA5MzI2LCJpYXQiOjE3NzQ1MDc0NTl9.DJbcAwLv2JLKJpK02SpiqcXNKmZwBLk00BRsXVmV6zA';
+
+        const viewer = new Cesium.Viewer('cesiumContainer', {
+            animation: false, timeline: false, baseLayerPicker: false, geocoder: false,
+            homeButton: false, navigationHelpButton: false, sceneModePicker: false,
+            baseLayer: new Cesium.ImageryLayer(new Cesium.UrlTemplateImageryProvider({
+                url: 'https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png',
+                credit: 'Map tiles by CartoDB'
+            }))
+        });
+
+        viewer.scene.skyAtmosphere.show = true;
+        viewer.scene.globe.depthTestAgainstTerrain = true;
+
+        // 视角飞向香港中心
+        viewer.camera.flyTo({
+            destination: Cesium.Cartesian3.fromDegrees(114.165, 22.285, 4000),
+            orientation: { heading: 0, pitch: Cesium.Math.toRadians(-35), roll: 0.0 },
+            duration: 2
+        });
+
+        async function loadRealBuildings() {
+            try {
+                const tileset = await Cesium.createGooglePhotorealistic3DTiles();
+                viewer.scene.primitives.add(tileset);
+            } catch (error) {
+                const fallbackBuildings = await Cesium.createOsmBuildingsAsync();
+                viewer.scene.primitives.add(fallbackBuildings);
+                fallbackBuildings.style = new Cesium.Cesium3DTileStyle({ color: "color('#cccccc', 1.0)" });
+            }
+        }
+        loadRealBuildings();
+
+        // 1) 加载动态禁飞区/高风险区（两层染色）
+        let noflyDataSource = null;
+        let highriskDataSource = null;
+
+        function stylePolygon(entity, color, extrudedHeight) {
+            if (!entity.polygon) return;
+            entity.polygon.extrudedHeight = extrudedHeight;
+            entity.polygon.material = color.withAlpha(0.40);
+            entity.polygon.outline = true;
+            entity.polygon.outlineColor = color;
+        }
+
+        async function loadZonesDynamic() {
+            try {
+                const response = await fetch('http://127.0.0.1:8000/api/v1/zones/dynamic');
+                const json = await response.json();
+                if (json.status !== "success") return;
+
+                if (noflyDataSource) viewer.dataSources.remove(noflyDataSource);
+                if (highriskDataSource) viewer.dataSources.remove(highriskDataSource);
+
+                noflyDataSource = await Cesium.GeoJsonDataSource.load(json.data.nofly);
+                highriskDataSource = await Cesium.GeoJsonDataSource.load(json.data.highrisk);
+
+                viewer.dataSources.add(noflyDataSource);
+                viewer.dataSources.add(highriskDataSource);
+
+                for (let entity of noflyDataSource.entities.values) {
+                    stylePolygon(entity, Cesium.Color.RED, 600.0);
+                }
+                for (let entity of highriskDataSource.entities.values) {
+                    stylePolygon(entity, Cesium.Color.fromCssColorString('#ffaa00'), 450.0);
+                }
+            } catch (e) {
+                console.error("loadZonesDynamic failed:", e);
+            }
+        }
+
+        loadZonesDynamic();
+        setInterval(loadZonesDynamic, 30000); // 30s 刷新一次
+
+        // === 工具函数：调用后端 Geofence 与 UATM 冲突检测 ===
+
+        async function callGeofenceCheck(position, corridorGeo, altMin, altMax) {
+            try {
+                const body = {
+                    position: {
+                        lng: position.lng,
+                        lat: position.lat,
+                        alt_m: position.alt
+                    },
+                    corridor_geojson: corridorGeo,
+                    alt_min_m: altMin,
+                    alt_max_m: altMax,
+                    use_dynamic_zones: true
+                };
+                const res = await fetch('http://127.0.0.1:8000/api/v1/geofence/check', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body)
+                });
+                return await res.json();
+            } catch (e) {
+                console.error("geofence/check error", e);
+                return null;
+            }
+        }
+
+        async function callUatmConflict(coords, uavAlt, evtolAlt, evtolDelayS) {
+            const buildTraj = (alt, delay) => {
+                const duration = 55;
+                const pts = [];
+                for (let i = 0; i < coords.length; i += 4) {
+                    const t = (i / (coords.length - 1)) * duration + delay;
+                    pts.push({ t_s: t, lng: coords[i][0], lat: coords[i][1], alt_m: alt });
+                }
+                return pts;
+            };
+
+            const body = {
+                traj_a: buildTraj(uavAlt, 0),
+                traj_b: buildTraj(evtolAlt, evtolDelayS),
+                min_horizontal_separation_m: 200,
+                min_vertical_separation_m: 150,
+                sample_step_s: 1.0
+            };
+
+            try {
+                const res = await fetch('http://127.0.0.1:8000/api/v1/uatm/conflict/check', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body)
+                });
+                return await res.json();
+            } catch (e) {
+                console.error("uatm/conflict/check error", e);
+                return null;
+            }
+        }
+
+        // 2. 加载香港天文台天气数据
+        async function loadWeather() {
+            try {
+                const response = await fetch('http://127.0.0.1:8000/api/v1/weather/risk');
+                const data = await response.json();
+
+                const levelEl = document.getElementById('weather-level');
+                levelEl.innerText = data.level;
+                levelEl.style.color = data.color;
+
+                document.getElementById('weather-desc').innerText = "当前状况: " + data.warnings.join(" | ");
+            } catch (e) {
+                document.getElementById('weather-desc').innerText = "获取天气数据失败";
+            }
+        }
+        loadWeather();
+        setInterval(loadWeather, 60000); // 每分钟更新一次天气
+
+        // 3. 鼠标右键选点交互
+        let clickCount = 0;
+        let startEntity = null;
+        let endEntity = null;
+        let currentRouteEntity = null;
+        // Vehicle visuals (UAV / eVTOL)
+        let uavEntity = null;
+        let evtolEntity = null;
+        let uavCorridorEntity = null;
+        let evtolCorridorEntity = null;
+        // Animation timers
+        let uavAnimTimer = null;
+        let evtolAnimTimer = null;
+
+        const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+        handler.setInputAction(function (click) {
+            // 获取点击位置的经纬度
+            const cartesian = viewer.camera.pickEllipsoid(click.position, viewer.scene.globe.ellipsoid);
+            if (cartesian) {
+                const cartographic = Cesium.Cartographic.fromCartesian(cartesian);
+                const lng = Cesium.Math.toDegrees(cartographic.longitude).toFixed(4);
+                const lat = Cesium.Math.toDegrees(cartographic.latitude).toFixed(4);
+
+                if (clickCount % 2 === 0) {
+                    document.getElementById('start-coords').value = `${lng}, ${lat}`;
+                    if(startEntity) viewer.entities.remove(startEntity);
+                    startEntity = viewer.entities.add({
+                        position: Cesium.Cartesian3.fromDegrees(lng, lat, 250),
+                        point: { pixelSize: 15, color: Cesium.Color.YELLOW, outlineColor: Cesium.Color.BLACK, outlineWidth: 2 },
+                        label: { text: 'START', font: '14pt sans-serif', verticalOrigin: Cesium.VerticalOrigin.BOTTOM, pixelOffset: new Cesium.Cartesian2(0, -15) }
+                    });
+                } else {
+                    document.getElementById('end-coords').value = `${lng}, ${lat}`;
+                    if(endEntity) viewer.entities.remove(endEntity);
+                    endEntity = viewer.entities.add({
+                        position: Cesium.Cartesian3.fromDegrees(lng, lat, 250),
+                        point: { pixelSize: 15, color: Cesium.Color.LIME, outlineColor: Cesium.Color.BLACK, outlineWidth: 2 },
+                        label: { text: 'END', font: '14pt sans-serif', verticalOrigin: Cesium.VerticalOrigin.BOTTOM, pixelOffset: new Cesium.Cartesian2(0, -15) }
+                    });
+                }
+                clickCount++;
+            }
+        }, Cesium.ScreenSpaceEventType.RIGHT_CLICK);
+
+        // 4. 调用后端 A* 算法生成避障路径
+        async function generateRoute() {
+            const startVal = document.getElementById('start-coords').value.split(',');
+            const endVal = document.getElementById('end-coords').value.split(',');
+
+            const reqData = {
+                start_lng: parseFloat(startVal[0]), start_lat: parseFloat(startVal[1]),
+                end_lng: parseFloat(endVal[0]), end_lat: parseFloat(endVal[1]),
+                use_dynamic_zones: true,
+                vehicle_alt_m: parseFloat(document.getElementById('uav-alt-m').value),
+                corridor_width_m: parseFloat(document.getElementById('uav-width-m').value),
+                high_risk_weight: 8.0
+            };
+
+            const statusEl = document.getElementById('route-status');
+            const conflictEl = document.getElementById('conflict-status');
+            statusEl.innerText = "⏳ 正在计算 3D 避障走廊...";
+            statusEl.style.color = "#00ffcc";
+            conflictEl.innerText = "UAM CONFLICT: calculating...";
+            conflictEl.style.color = "#ffaa00";
+
+            try {
+                const response = await fetch('http://127.0.0.1:8000/api/v1/routing/plan', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(reqData)
+                });
+
+                const json = await response.json();
+
+                if (json.status === "failed") {
+                    statusEl.innerText = "❌ 寻路失败: " + json.message;
+                    statusEl.style.color = "#ff0033";
+                    return;
+                }
+
+                // 清理旧路径
+                if (currentRouteEntity) viewer.entities.remove(currentRouteEntity);
+                if (uavEntity) viewer.entities.remove(uavEntity);
+                if (evtolEntity) viewer.entities.remove(evtolEntity);
+                if (uavCorridorEntity) viewer.entities.remove(uavCorridorEntity);
+                if (evtolCorridorEntity) viewer.entities.remove(evtolCorridorEntity);
+                if (uavAnimTimer) clearInterval(uavAnimTimer);
+                if (evtolAnimTimer) clearInterval(evtolAnimTimer);
+
+                const coords = json.data.route.features[0].geometry.coordinates;
+                const positionsFlat = [];
+                for(let i=0; i<coords.length; i++) {
+                    positionsFlat.push(coords[i][0], coords[i][1]);
+                }
+
+                const uavAlt = parseFloat(document.getElementById('uav-alt-m').value);
+                const uavWidth = parseFloat(document.getElementById('uav-width-m').value);
+                const evtolAlt = parseFloat(document.getElementById('evtol-alt-m').value);
+                const evtolWidth = parseFloat(document.getElementById('evtol-width-m').value);
+                const evtolDelayS = parseFloat(document.getElementById('evtol-delay-s').value);
+
+                // 绘制 UAV / eVTOL 两套安全走廊
+                uavCorridorEntity = viewer.entities.add({
+                    name: "UAV Safety Corridor",
+                    corridor: {
+                        positions: Cesium.Cartesian3.fromDegreesArray(positionsFlat),
+                        width: uavWidth,
+                        height: 160.0,
+                        extrudedHeight: Math.max(0.0, uavAlt - 60.0),
+                        material: Cesium.Color.LIME.withAlpha(0.35),
+                        outline: true,
+                        outlineColor: Cesium.Color.LIME
+                    }
+                });
+
+                evtolCorridorEntity = viewer.entities.add({
+                    name: "eVTOL Safety Corridor",
+                    corridor: {
+                        positions: Cesium.Cartesian3.fromDegreesArray(positionsFlat),
+                        width: evtolWidth,
+                        height: 220.0,
+                        extrudedHeight: Math.max(0.0, evtolAlt - 90.0),
+                        material: Cesium.Color.CYAN.withAlpha(0.35),
+                        outline: true,
+                        outlineColor: Cesium.Color.CYAN
+                    }
+                });
+
+                // 初始位置点
+                const startLng = coords[0][0], startLat = coords[0][1];
+                uavEntity = viewer.entities.add({
+                    name: "UAV",
+                    position: Cesium.Cartesian3.fromDegrees(startLng, startLat, uavAlt),
+                    point: { pixelSize: 10, color: Cesium.Color.LIME, outlineColor: Cesium.Color.BLACK, outlineWidth: 2 },
+                    label: { text: "UAV", font: '14pt sans-serif', verticalOrigin: Cesium.VerticalOrigin.BOTTOM, pixelOffset: new Cesium.Cartesian2(0, -15) }
+                });
+                evtolEntity = viewer.entities.add({
+                    name: "eVTOL",
+                    position: Cesium.Cartesian3.fromDegrees(startLng, startLat, evtolAlt),
+                    point: { pixelSize: 10, color: Cesium.Color.CYAN, outlineColor: Cesium.Color.BLACK, outlineWidth: 2 },
+                    label: { text: "eVTOL", font: '14pt sans-serif', verticalOrigin: Cesium.VerticalOrigin.BOTTOM, pixelOffset: new Cesium.Cartesian2(0, -15) }
+                });
+
+                // 轻量仿真：沿路径按时间推进
+                const uavDurationSec = 55;
+                const evtolDurationSec = 55;
+
+                function lerp(a, b, t) { return a + (b - a) * t; }
+                function haversineMeters(lng1, lat1, lng2, lat2) {
+                    const R = 6371000;
+                    const dLat = Cesium.Math.toRadians(lat2 - lat1);
+                    const dLng = Cesium.Math.toRadians(lng2 - lng1);
+                    const s1 = Math.sin(dLat/2);
+                    const s2 = Math.sin(dLng/2);
+                    const a = s1*s1 + Math.cos(Cesium.Math.toRadians(lat1)) * Math.cos(Cesium.Math.toRadians(lat2)) * s2*s2;
+                    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+                    return R * c;
+                }
+
+                function posAtTime(coords, t, durationSec) {
+                    const maxIndex = coords.length - 1;
+                    const p = Math.max(0, Math.min(1, t / durationSec)) * maxIndex;
+                    const i = Math.floor(p);
+                    const j = Math.min(i + 1, maxIndex);
+                    const frac = p - i;
+                    const lng = lerp(coords[i][0], coords[j][0], frac);
+                    const lat = lerp(coords[i][1], coords[j][1], frac);
+                    return { lng, lat };
+                }
+
+                function estimateConflict() {
+                    const horizThrM = 200; // 简化阈值
+                    const vertThrM = 150;
+                    const stepS = 1.0;
+                    let minSep = Infinity;
+                    let conflict = false;
+
+                    const totalT = Math.max(uavDurationSec, evtolDelayS + evtolDurationSec);
+                    for (let t = 0; t <= totalT; t += stepS) {
+                        const uavPos = posAtTime(coords, t, uavDurationSec);
+                        const evtolT = t - evtolDelayS;
+                        const evtolPos = evtolT < 0 ? { lng: coords[0][0], lat: coords[0][1] } : posAtTime(coords, evtolT, evtolDurationSec);
+                        const horiz = haversineMeters(uavPos.lng, uavPos.lat, evtolPos.lng, evtolPos.lat);
+                        const vert = Math.abs(uavAlt - evtolAlt);
+                        const sep = Math.sqrt(horiz*horiz + vert*vert);
+                        minSep = Math.min(minSep, sep);
+                        if (horiz < horizThrM && vert < vertThrM) {
+                            conflict = true;
+                            break;
+                        }
+                    }
+                    if (conflict) {
+                        conflictEl.innerText = `UAM CONFLICT: HIGH (min sep ~ ${minSep.toFixed(0)} m)`;
+                        conflictEl.style.color = "#ff0033";
+                    } else {
+                        conflictEl.innerText = `UAM CONFLICT: LOW (min sep ~ ${minSep.toFixed(0)} m)`;
+                        conflictEl.style.color = "#00ff00";
+                    }
+                }
+                estimateConflict();
+
+                // 再调用一次后端 UATM 冲突 API 做“真实判定”
+                const apiConflict = await callUatmConflict(coords, uavAlt, evtolAlt, evtolDelayS);
+                if (apiConflict && apiConflict.status === "success") {
+                    const tag = apiConflict.conflict ? "HIGH" : "LOW";
+                    const sep = apiConflict.min_sep_m != null ? apiConflict.min_sep_m.toFixed(0) : "N/A";
+                    conflictEl.innerText = `UAM CONFLICT (${tag}) by API, min sep ~ ${sep} m`;
+                    conflictEl.style.color = apiConflict.conflict ? "#ff0033" : "#00ff00";
+                }
+
+                // 开始动画 + 周期性 Geofence 检查
+                let startTs = performance.now();
+                let geofenceTick = 0;
+                uavAnimTimer = setInterval(async () => {
+                    const t = (performance.now() - startTs) / 1000;
+                    const p = posAtTime(coords, t, uavDurationSec);
+                    uavEntity.position = Cesium.Cartesian3.fromDegrees(p.lng, p.lat, uavAlt);
+
+                    geofenceTick++;
+                    if (geofenceTick % 15 === 0) { // 约每 0.9s 查一次
+                        const gf = await callGeofenceCheck(
+                            { lng: p.lng, lat: p.lat, alt: uavAlt },
+                            json.data.corridor,
+                            uavAlt - 60,
+                            uavAlt + 60
+                        );
+                        if (gf && gf.status === "success" && !gf.ok) {
+                            conflictEl.innerText =
+                                "GEOFENCE VIOLATION: " +
+                                `outside=${gf.violations.geofence_outside_corridor}, ` +
+                                `alt=${gf.violations.alt_out_of_range}, ` +
+                                `nofly=${gf.violations.inside_nofly}`;
+                            conflictEl.style.color = "#ff0033";
+                        }
+                    }
+                }, 60);
+
+                evtolAnimTimer = setInterval(() => {
+                    const t = (performance.now() - startTs) / 1000;
+                    const evtolT = t - evtolDelayS;
+                    const p = evtolT < 0 ? { lng: coords[0][0], lat: coords[0][1] } : posAtTime(coords, evtolT, evtolDurationSec);
+                    evtolEntity.position = Cesium.Cartesian3.fromDegrees(p.lng, p.lat, evtolAlt);
+                }, 60);
+
+                statusEl.innerText = `✅ 规划成功! 路径点数 ${coords.length}，UAM 冲突风险已估计`;
+                statusEl.style.color = "#00ff00";
+
+            } catch (e) {
+                statusEl.innerText = "❌ 连接后端引擎失败";
+                statusEl.style.color = "#ff0033";
+            }
+        }
+    </script>
+</body>
+</html>
