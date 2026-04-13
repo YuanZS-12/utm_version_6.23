@@ -266,6 +266,10 @@ class RouteRequest(BaseModel):
     corridor_width_m: float = 100.0
     use_dynamic_zones: bool = False
     high_risk_weight: float = DEFAULT_HIGH_RISK_WEIGHT
+    # 城市建筑冠层 + 净空：用于生成可执行的 MSL 巡航高度（未接入 DSM 时的保守模型，见 meta 说明）
+    urban_canopy_height_m: float = 120.0
+    vertical_clearance_m: float = 35.0
+    waypoint_spacing_m: float = 40.0
 
 
 class TrajectoryPoint(BaseModel):
@@ -297,6 +301,18 @@ class ConflictCheckRequest(BaseModel):
     sample_step_s: float = 1.0
 
 
+class NamedTrajectory(BaseModel):
+    id: str = "u0"
+    points: List[TrajectoryPoint]
+
+
+class MultiConflictCheckRequest(BaseModel):
+    trajectories: List[NamedTrajectory]
+    min_horizontal_separation_m: float = 200.0
+    min_vertical_separation_m: float = 150.0
+    sample_step_s: float = 1.0
+
+
 def haversine_m(lng1: float, lat1: float, lng2: float, lat2: float) -> float:
     """
     Horizontal distance (meters) on WGS84 sphere approximation.
@@ -309,6 +325,37 @@ def haversine_m(lng1: float, lat1: float, lng2: float, lat2: float) -> float:
     a = math.sin(dphi / 2.0) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2.0) ** 2
     c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
     return R * c
+
+
+def densify_path_horizontal_m(coords: List[List[float]], spacing_m: float) -> List[List[float]]:
+    """
+    Insert intermediate vertices along each segment so consecutive points are ~spacing_m apart (horizontal).
+    coords: [[lng, lat], ...]
+    """
+    if spacing_m <= 5.0:
+        spacing_m = 5.0
+    if len(coords) < 2:
+        return [[coords[0][0], coords[0][1]]]
+
+    out: List[List[float]] = [[coords[0][0], coords[0][1]]]
+    for i in range(len(coords) - 1):
+        ax, ay = coords[i][0], coords[i][1]
+        bx, by = coords[i + 1][0], coords[i + 1][1]
+        dist = haversine_m(ax, ay, bx, by)
+        if dist < 1e-3:
+            out.append([bx, by])
+            continue
+        n_seg = max(1, int(math.ceil(dist / spacing_m)))
+        for k in range(1, n_seg + 1):
+            t = k / n_seg
+            lng = ax + (bx - ax) * t
+            lat = ay + (by - ay) * t
+            out.append([lng, lat])
+    return out
+
+
+def linestring_to_3d_coords(coords_xy: List[List[float]], alt_m: float) -> List[List[float]]:
+    return [[p[0], p[1], alt_m] for p in coords_xy]
 
 
 def interpolate_traj_point(traj: List[TrajectoryPoint], t_s: float) -> Tuple[float, float, float]:
@@ -487,12 +534,20 @@ def plan_route(req: RouteRequest):
     if not formatted_path:
         return {"status": "failed", "message": "被禁飞区完全封死，无法找到安全路线"}
 
+    min_msl_for_obstacles = req.urban_canopy_height_m + req.vertical_clearance_m
+    effective_cruise_alt_m = max(req.vehicle_alt_m, min_msl_for_obstacles)
+    alt_bumped = effective_cruise_alt_m > req.vehicle_alt_m + 1e-6
+
+    path_xy_dense = densify_path_horizontal_m(formatted_path, req.waypoint_spacing_m)
+    coords_3d = linestring_to_3d_coords(path_xy_dense, effective_cruise_alt_m)
+
     # 2) 生成 geofence “走廊”区域（LineString buffer）
     try:
         line = LineString([(p[0], p[1]) for p in formatted_path])
         corridor_half_width_m = max(1.0, req.corridor_width_m / 2.0)
         corridor_deg = meters_to_degrees(corridor_half_width_m)
         corridor_poly = line.buffer(corridor_deg)
+        half_band = 50.0
         corridor_fc = {
             "type": "FeatureCollection",
             "features": [
@@ -501,8 +556,9 @@ def plan_route(req: RouteRequest):
                     "properties": {
                         "corridor_width_m": req.corridor_width_m,
                         "vehicle_alt_m": req.vehicle_alt_m,
-                        "alt_min_m": max(0.0, req.vehicle_alt_m - 50.0),
-                        "alt_max_m": req.vehicle_alt_m + 50.0,
+                        "effective_cruise_alt_m": effective_cruise_alt_m,
+                        "alt_min_m": max(0.0, effective_cruise_alt_m - half_band),
+                        "alt_max_m": effective_cruise_alt_m + half_band,
                     },
                     "geometry": mapping(corridor_poly),
                 }
@@ -525,12 +581,36 @@ def plan_route(req: RouteRequest):
                     }
                 ],
             },
+            "route_3d": {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "properties": {
+                            "route_type": "MSL_cruise_dense",
+                            "cruise_alt_m": effective_cruise_alt_m,
+                            "vertex_count": len(coords_3d),
+                        },
+                        "geometry": {"type": "LineString", "coordinates": coords_3d},
+                    }
+                ],
+            },
             "corridor": corridor_fc,
             "meta": {
                 "corridor_width_m": req.corridor_width_m,
                 "vehicle_alt_m": req.vehicle_alt_m,
                 "high_risk_weight": req.high_risk_weight,
                 "use_dynamic_zones": req.use_dynamic_zones,
+                "urban_canopy_height_m": req.urban_canopy_height_m,
+                "vertical_clearance_m": req.vertical_clearance_m,
+                "effective_cruise_alt_m": effective_cruise_alt_m,
+                "cruise_alt_bumped_for_obstacles": alt_bumped,
+                "waypoint_spacing_m": req.waypoint_spacing_m,
+                "dense_vertex_count": len(coords_3d),
+                "obstacle_model": (
+                    "constant_urban_canopy: 规划仍在二维禁飞/高风险图上完成；"
+                    "高度采用 max(请求巡航, 冠层+净空)。真实建筑碰撞需 DSM/3D mesh 体素或客户端校验。"
+                ),
             },
         },
     }
@@ -594,6 +674,52 @@ def geofence_check(req: GeofenceCheckRequest):
         return {"status": "error", "message": str(e)}
 
 
+def _uatm_pairwise_conflict_result(
+    traj_a: List[TrajectoryPoint],
+    traj_b: List[TrajectoryPoint],
+    min_horizontal_separation_m: float,
+    min_vertical_separation_m: float,
+    sample_step_s: float,
+) -> Dict[str, Any]:
+    t_start = max(min(p.t_s for p in traj_a), min(p.t_s for p in traj_b))
+    t_end = min(max(p.t_s for p in traj_a), max(p.t_s for p in traj_b))
+    if t_end <= t_start:
+        return {"conflict": False, "min_sep_m": None, "t_s": None}
+
+    horiz_thr = min_horizontal_separation_m
+    vert_thr = min_vertical_separation_m
+    step = max(0.1, sample_step_s)
+
+    min_sep_m = float("inf")
+    min_t = None
+    conflict = False
+
+    t = t_start
+    while t <= t_end + 1e-9:
+        ax_lng, ax_lat, ax_alt = interpolate_traj_point(traj_a, t)
+        bx_lng, bx_lat, bx_alt = interpolate_traj_point(traj_b, t)
+
+        horiz = haversine_m(ax_lng, ax_lat, bx_lng, bx_lat)
+        vert = abs(ax_alt - bx_alt)
+        sep = math.sqrt(horiz * horiz + vert * vert)
+
+        if sep < min_sep_m:
+            min_sep_m = sep
+            min_t = t
+
+        if horiz < horiz_thr and vert < vert_thr:
+            conflict = True
+            break
+
+        t += step
+
+    return {
+        "conflict": conflict,
+        "min_sep_m": None if min_sep_m == float("inf") else min_sep_m,
+        "t_s": min_t,
+    }
+
+
 @app.post("/api/v1/uatm/conflict/check")
 def uatm_conflict_check(req: ConflictCheckRequest):
     """
@@ -603,46 +729,69 @@ def uatm_conflict_check(req: ConflictCheckRequest):
         if not req.traj_a or not req.traj_b:
             return {"status": "error", "message": "Trajectory A/B must not be empty"}
 
-        t_start = max(min(p.t_s for p in req.traj_a), min(p.t_s for p in req.traj_b))
-        t_end = min(max(p.t_s for p in req.traj_a), max(p.t_s for p in req.traj_b))
-        if t_end <= t_start:
-            return {"status": "success", "conflict": False, "min_sep_m": None, "t_s": None}
+        r = _uatm_pairwise_conflict_result(
+            req.traj_a,
+            req.traj_b,
+            req.min_horizontal_separation_m,
+            req.min_vertical_separation_m,
+            req.sample_step_s,
+        )
+        return {
+            "status": "success",
+            "conflict": r["conflict"],
+            "min_sep_m": r["min_sep_m"],
+            "t_s": r["t_s"],
+            "thresholds": {
+                "min_horizontal_separation_m": req.min_horizontal_separation_m,
+                "min_vertical_separation_m": req.min_vertical_separation_m,
+            },
+        }
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
 
-        horiz_thr = req.min_horizontal_separation_m
-        vert_thr = req.min_vertical_separation_m
-        step = max(0.1, req.sample_step_s)
 
-        min_sep_m = float("inf")
-        min_t = None
-        conflict = False
+@app.post("/api/v1/uatm/conflict/check_multi")
+def uatm_conflict_check_multi(req: MultiConflictCheckRequest):
+    """
+    Pairwise separation check for N simultaneous trajectories (same time base).
+    """
+    try:
+        trajs = req.trajectories
+        if len(trajs) < 2:
+            return {"status": "error", "message": "Need at least 2 trajectories"}
 
-        t = t_start
-        while t <= t_end + 1e-9:
-            ax_lng, ax_lat, ax_alt = interpolate_traj_point(req.traj_a, t)
-            bx_lng, bx_lat, bx_alt = interpolate_traj_point(req.traj_b, t)
-
-            horiz = haversine_m(ax_lng, ax_lat, bx_lng, bx_lat)
-            vert = abs(ax_alt - bx_alt)
-            sep = math.sqrt(horiz * horiz + vert * vert)
-
-            if sep < min_sep_m:
-                min_sep_m = sep
-                min_t = t
-
-            if horiz < horiz_thr and vert < vert_thr:
-                conflict = True
-                break
-
-            t += step
+        pairs = []
+        any_conflict = False
+        for i in range(len(trajs)):
+            for j in range(i + 1, len(trajs)):
+                if not trajs[i].points or not trajs[j].points:
+                    return {"status": "error", "message": f"Empty trajectory: {trajs[i].id} or {trajs[j].id}"}
+                r = _uatm_pairwise_conflict_result(
+                    trajs[i].points,
+                    trajs[j].points,
+                    req.min_horizontal_separation_m,
+                    req.min_vertical_separation_m,
+                    req.sample_step_s,
+                )
+                if r["conflict"]:
+                    any_conflict = True
+                pairs.append(
+                    {
+                        "a": trajs[i].id,
+                        "b": trajs[j].id,
+                        "conflict": r["conflict"],
+                        "min_sep_m": r["min_sep_m"],
+                        "t_s": r["t_s"],
+                    }
+                )
 
         return {
             "status": "success",
-            "conflict": conflict,
-            "min_sep_m": None if min_sep_m == float("inf") else min_sep_m,
-            "t_s": min_t,
+            "any_conflict": any_conflict,
+            "pairs": pairs,
             "thresholds": {
-                "min_horizontal_separation_m": horiz_thr,
-                "min_vertical_separation_m": vert_thr,
+                "min_horizontal_separation_m": req.min_horizontal_separation_m,
+                "min_vertical_separation_m": req.min_vertical_separation_m,
             },
         }
     except Exception as e:
@@ -653,3 +802,5 @@ if __name__ == "__main__":
     import uvicorn
 
     uvicorn.run(app, host="127.0.0.1", port=8000)
+
+
