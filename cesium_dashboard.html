@@ -93,6 +93,19 @@
             <div id="weather-desc">等待连接香港天文台...</div>
         </div>
 
+        <div class="section-title">🧮 SAFETY SCORE / 安全评分</div>
+        <div class="weather-box">
+            <div id="safety-score-value" style="font-weight:bold;font-size:1.1rem;color:#66ffcc;">--</div>
+            <div id="safety-score-level" style="font-size:0.85rem;color:#aaa;margin-top:4px;">等待路径规划...</div>
+            <div id="safety-score-factors" style="font-size:0.75rem;color:#888;margin-top:6px;line-height:1.4;">--</div>
+        </div>
+
+        <div class="section-title">🚨 ALERTS / 实时告警</div>
+        <div class="weather-box">
+            <div id="alerts-summary" style="font-size:0.85rem;color:#aaa;">加载中...</div>
+            <div id="alerts-list" style="font-size:0.75rem;color:#ddd;margin-top:6px;line-height:1.4;max-height:120px;overflow:auto;">--</div>
+        </div>
+
         <!-- 智能路由模块 -->
         <div class="section-title">🚁 SMART ROUTING / 智能避障规划</div>
         <p style="font-size: 0.75rem; color: #aaa; margin-top:0;">
@@ -383,6 +396,82 @@
             }
         }
 
+        async function callSafetyScore(pathCoords3) {
+            try {
+                const path = pathCoords3.map(function (p) {
+                    return { lat: p[1], lon: p[0], alt: p[2] || 120 };
+                });
+                const res = await fetch('http://127.0.0.1:8000/api/v1/safety-score', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ path: path, use_dynamic_zones: true })
+                });
+                return await res.json();
+            } catch (e) {
+                console.error('safety-score error', e);
+                return null;
+            }
+        }
+
+        function renderSafetyScore(scoreResp) {
+            const v = document.getElementById('safety-score-value');
+            const lvl = document.getElementById('safety-score-level');
+            const fac = document.getElementById('safety-score-factors');
+            if (!scoreResp || scoreResp.status !== 'success') {
+                v.innerText = '--';
+                lvl.innerText = '评分获取失败';
+                lvl.style.color = '#ff9966';
+                fac.innerText = '--';
+                return;
+            }
+
+            const score = scoreResp.safety_score;
+            const tag = scoreResp.risk_level;
+            v.innerText = `${score.toFixed ? score.toFixed(1) : score} / 100`;
+            lvl.innerText = `风险等级: ${tag}`;
+            if (tag === 'Safe') lvl.style.color = '#00ff66';
+            else if (tag === 'Caution') lvl.style.color = '#ffaa00';
+            else lvl.style.color = '#ff3355';
+
+            const f = scoreResp.factors || {};
+            const txt = [
+                `Weather: ${(f.weather && f.weather.score) || '--'}`,
+                `Crowd: ${(f.crowd_density && f.crowd_density.score) || '--'}`,
+                `RegDist: ${(f.regulation_distance && f.regulation_distance.score) || '--'}`,
+                `Maritime: ${(f.maritime && f.maritime.score) || '--'}`,
+                `Event: ${(f.event && f.event.score) || '--'}`
+            ];
+            fac.innerText = txt.join(' | ');
+        }
+
+        async function loadAlerts() {
+            const summaryEl = document.getElementById('alerts-summary');
+            const listEl = document.getElementById('alerts-list');
+            try {
+                const response = await fetch('http://127.0.0.1:8000/api/v1/alerts');
+                const data = await response.json();
+                if (data.status !== 'success') {
+                    summaryEl.innerText = '告警接口返回异常';
+                    listEl.innerText = '--';
+                    return;
+                }
+
+                summaryEl.innerText = `当前告警数: ${data.count}`;
+                if (!data.alerts || data.alerts.length === 0) {
+                    listEl.innerText = '暂无告警';
+                    return;
+                }
+
+                listEl.innerHTML = data.alerts.map(function (a) {
+                    const sevColor = a.severity === 'HIGH' ? '#ff3355' : '#ffcc66';
+                    return `<div style="margin-bottom:6px;"><span style="color:${sevColor};font-weight:bold;">[${a.severity}]</span> ${a.reason}<br><span style="color:#777;">${a.source} · valid until ${a.valid_until}</span></div>`;
+                }).join('');
+            } catch (e) {
+                summaryEl.innerText = '告警获取失败';
+                listEl.innerText = '--';
+            }
+        }
+
         // 2. 加载香港天文台天气数据
         async function loadWeather() {
             try {
@@ -400,6 +489,8 @@
         }
         loadWeather();
         setInterval(loadWeather, 60000); // 每分钟更新一次天气
+        loadAlerts();
+        setInterval(loadAlerts, 30000);
 
         // 3. 鼠标右键选点交互
         let clickCount = 0;
@@ -828,6 +919,10 @@
                     conflictEl.style.color = apiConflict.conflict ? "#ff0033" : "#00ff00";
                 }
 
+                // 评分：使用规划出的 3D 路径调用后端 safety-score
+                const scoreResp = await callSafetyScore(coords3);
+                renderSafetyScore(scoreResp);
+
                 // 开始动画 + 周期性 Geofence 检查
                 let startTs = performance.now();
                 let geofenceTick = 0;
@@ -874,6 +969,7 @@
             } catch (e) {
                 statusEl.innerText = "❌ 连接后端引擎失败";
                 statusEl.style.color = "#ff0033";
+                renderSafetyScore(null);
             }
         }
     </script>
