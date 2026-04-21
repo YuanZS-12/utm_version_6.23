@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import math
 import requests
 import json
+from datetime import datetime, timedelta, timezone
 from shapely.geometry import LineString, Point, shape, mapping  # shape 可以把 GeoJSON 直接变成 Shapely 几何对象
 
 app = FastAPI(title="KTT-18 UTM Core API", version="2.0")
@@ -41,6 +42,14 @@ NO_FLY_DYNAMIC_EXTRA_BUFFER_M_CRITICAL = 250.0
 
 # A* cost penalty when a node falls into High-Risk envelope
 DEFAULT_HIGH_RISK_WEIGHT = 8.0
+
+DEFAULT_SAFETY_WEIGHTS: Dict[str, float] = {
+    "weather": 0.30,
+    "crowd_density": 0.25,
+    "regulation_distance": 0.25,
+    "maritime": 0.15,
+    "event": 0.05,
+}
 
 
 def meters_to_degrees_lat(meters: float) -> float:
@@ -85,18 +94,124 @@ def load_real_nofly_zones():
 load_real_nofly_zones()
 
 
-def geojson_feature_collection_from_polygons(polygons: List[Any], props: Dict[str, Any]) -> Dict[str, Any]:
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def iso_after_minutes(minutes: int) -> str:
+    return (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat().replace("+00:00", "Z")
+
+
+def normalize_weights(weights: Optional[Dict[str, float]]) -> Dict[str, float]:
+    base = dict(DEFAULT_SAFETY_WEIGHTS)
+    if not weights:
+        return base
+    for k in base.keys():
+        if k in weights:
+            base[k] = max(0.0, float(weights[k]))
+    s = sum(base.values())
+    if s <= 1e-9:
+        return dict(DEFAULT_SAFETY_WEIGHTS)
+    return {k: v / s for k, v in base.items()}
+
+
+def geojson_feature_collection_from_polygons(
+    polygons: List[Any],
+    props: Dict[str, Any],
+    zone_id_prefix: str,
+) -> Dict[str, Any]:
     features = []
-    for poly in polygons:
+    for idx, poly in enumerate(polygons, start=1):
         # 统一输出 Polygon/MultiPolygon 的 GeoJSON 结构
+        p = dict(props)
+        p["zone_id"] = f"{zone_id_prefix}-{idx:04d}"
         features.append(
             {
                 "type": "Feature",
-                "properties": dict(props),
+                "properties": p,
                 "geometry": mapping(poly),
             }
         )
     return {"type": "FeatureCollection", "features": features}
+
+
+def build_nfz_feature_collection() -> Dict[str, Any]:
+    if not RAW_GEOJSON_DATA:
+        return {"type": "FeatureCollection", "features": []}
+    raw = RAW_GEOJSON_DATA or {}
+    features = []
+    for idx, f in enumerate(raw.get("features", []), start=1):
+        props = dict(f.get("properties") or {})
+        props.setdefault("zone_name", "No-Fly Zone")
+        props.setdefault("zone_type", "NFZ")
+        props.setdefault("risk_level", "CRITICAL")
+        props.setdefault("max_altitude_m", 0)
+        props["zone_id"] = f"NFZ-{idx:04d}"
+        features.append(
+            {
+                "type": "Feature",
+                "properties": props,
+                "geometry": f.get("geometry"),
+            }
+        )
+    return {"type": "FeatureCollection", "features": features}
+
+
+def get_weather_context() -> Dict[str, Any]:
+    score, warns = compute_weather_risk_score()
+    level = risk_score_to_level(score)
+    color = risk_score_to_color(score)
+    if level == "LOW (安全)":
+        nofly_extra_m = 0.0
+        highrisk_extra_m = 0.0
+    elif level == "MODERATE":
+        nofly_extra_m = NO_FLY_DYNAMIC_EXTRA_BUFFER_M_MODERATE
+        highrisk_extra_m = HIGH_RISK_DYNAMIC_EXTRA_BUFFER_M_MODERATE
+    else:
+        nofly_extra_m = NO_FLY_DYNAMIC_EXTRA_BUFFER_M_CRITICAL
+        highrisk_extra_m = HIGH_RISK_DYNAMIC_EXTRA_BUFFER_M_CRITICAL
+    return {
+        "score": score,
+        "warns": warns,
+        "level": level,
+        "color": color,
+        "nofly_extra_m": nofly_extra_m,
+        "highrisk_extra_m": highrisk_extra_m,
+    }
+
+
+def weather_score_to_risk_0_100(score: int) -> float:
+    return max(0.0, min(100.0, float(score)))
+
+
+def regulation_distance_risk_0_100(lng: float, lat: float, nofly_polygons: List[Any]) -> float:
+    p = Point(lng, lat)
+    if is_in_nofly(lng, lat, nofly_polygons):
+        return 100.0
+    if not nofly_polygons:
+        return 0.0
+    min_deg = min(poly.distance(p) for poly in nofly_polygons)
+    min_m = min_deg * 111320.0
+    safe_band_m = 1500.0
+    if min_m >= safe_band_m:
+        return 0.0
+    return max(0.0, min(100.0, (1.0 - min_m / safe_band_m) * 100.0))
+
+
+def mock_context_risk_0_100(level: str) -> Dict[str, float]:
+    if level == "CRITICAL":
+        return {"crowd_density": 55.0, "maritime": 60.0, "event": 40.0}
+    if level == "MODERATE":
+        return {"crowd_density": 35.0, "maritime": 40.0, "event": 25.0}
+    return {"crowd_density": 15.0, "maritime": 20.0, "event": 10.0}
+
+
+def safety_label(score: float) -> str:
+    if score >= 80.0:
+        return "Safe"
+    if score >= 60.0:
+        return "Caution"
+    return "Danger"
 
 
 def is_point_in_any_polygons(lng: float, lat: float, polygons: List[Any], bbox_margin_deg: float, dist_threshold_deg: float) -> bool:
@@ -179,6 +294,7 @@ def get_highrisk_static():
                 # 高风险区不是“硬禁飞”，这里给一个示例上限用于地理围栏/论文展示
                 "max_altitude_m": 1500,
             },
+            zone_id_prefix="HRZ_STATIC",
         )
         return {"status": "success", "data": fc}
     except Exception as e:
@@ -193,19 +309,16 @@ def get_zones_dynamic():
     - 高风险区（High-Risk）: 在天气风险较高时扩大外扩缓冲层
     """
     try:
-        score, warns = compute_weather_risk_score()
-        level = risk_score_to_level(score)
-        color = risk_score_to_color(score)
-
-        if level == "LOW (安全)":
-            nofly_extra_m = 0.0
-            highrisk_extra_m = 0.0
-        elif level == "MODERATE":
-            nofly_extra_m = NO_FLY_DYNAMIC_EXTRA_BUFFER_M_MODERATE
-            highrisk_extra_m = HIGH_RISK_DYNAMIC_EXTRA_BUFFER_M_MODERATE
-        else:
-            nofly_extra_m = NO_FLY_DYNAMIC_EXTRA_BUFFER_M_CRITICAL
-            highrisk_extra_m = HIGH_RISK_DYNAMIC_EXTRA_BUFFER_M_CRITICAL
+        wx = get_weather_context()
+        score = wx["score"]
+        warns = wx["warns"]
+        level = wx["level"]
+        color = wx["color"]
+        nofly_extra_m = wx["nofly_extra_m"]
+        highrisk_extra_m = wx["highrisk_extra_m"]
+        now_iso = utc_now_iso()
+        end_iso = iso_after_minutes(15)
+        trigger_reasons = ["weather"] if warns else ["regulation"]
 
         dynamic_nofly_polygons = buffer_polygons(NO_FLY_POLYGONS, nofly_extra_m) if nofly_extra_m > 0 else NO_FLY_POLYGONS
         dynamic_highrisk_polygons = buffer_polygons(NO_FLY_POLYGONS, HIGH_RISK_BASE_BUFFER_M + highrisk_extra_m)
@@ -217,7 +330,12 @@ def get_zones_dynamic():
                 "zone_type": "NFZ_DYNAMIC",
                 "risk_level": "CRITICAL",
                 "max_altitude_m": 0,
+                "start_time": now_iso,
+                "end_time": end_iso,
+                "trigger_reasons": trigger_reasons,
+                "source_quality": "live_hko",
             },
+            zone_id_prefix="NFZ_DYNAMIC",
         )
         highrisk_fc = geojson_feature_collection_from_polygons(
             dynamic_highrisk_polygons,
@@ -226,7 +344,12 @@ def get_zones_dynamic():
                 "zone_type": "HRZ_DYNAMIC",
                 "risk_level": "HIGH",
                 "max_altitude_m": 1500,
+                "start_time": now_iso,
+                "end_time": end_iso,
+                "trigger_reasons": trigger_reasons,
+                "source_quality": "live_hko",
             },
+            zone_id_prefix="HRZ_DYNAMIC",
         )
 
         return {
@@ -285,6 +408,20 @@ class GeoPoint(BaseModel):
     alt_m: float
 
 
+class SafetyLocation(BaseModel):
+    lat: float
+    lon: float
+    alt: float = 120.0
+
+
+class SafetyScoreRequest(BaseModel):
+    location: Optional[SafetyLocation] = None
+    path: Optional[List[SafetyLocation]] = None
+    timestamp: Optional[str] = None
+    weights: Optional[Dict[str, float]] = None
+    use_dynamic_zones: bool = True
+
+
 class GeofenceCheckRequest(BaseModel):
     position: GeoPoint
     corridor_geojson: Dict[str, Any]  # GeoJSON Polygon / Feature
@@ -311,6 +448,55 @@ class MultiConflictCheckRequest(BaseModel):
     min_horizontal_separation_m: float = 200.0
     min_vertical_separation_m: float = 150.0
     sample_step_s: float = 1.0
+
+
+def compute_safety_score(
+    points: List[SafetyLocation],
+    use_dynamic_zones: bool,
+    weights_in: Optional[Dict[str, float]],
+) -> Dict[str, Any]:
+    wx = get_weather_context()
+    weights = normalize_weights(weights_in)
+
+    if use_dynamic_zones and wx["nofly_extra_m"] > 0:
+        nofly_polygons = buffer_polygons(NO_FLY_POLYGONS, wx["nofly_extra_m"])
+    else:
+        nofly_polygons = NO_FLY_POLYGONS
+
+    weather_risk = weather_score_to_risk_0_100(wx["score"])
+    context = mock_context_risk_0_100(wx["level"])
+
+    regulation_risks = [regulation_distance_risk_0_100(p.lon, p.lat, nofly_polygons) for p in points]
+    regulation_risk = sum(regulation_risks) / max(1, len(regulation_risks))
+
+    risks = {
+        "weather": weather_risk,
+        "crowd_density": context["crowd_density"],
+        "regulation_distance": regulation_risk,
+        "maritime": context["maritime"],
+        "event": context["event"],
+    }
+
+    total_risk = 0.0
+    factors: Dict[str, Dict[str, float]] = {}
+    for k, w in weights.items():
+        factor_safety = max(0.0, min(100.0, 100.0 - risks[k]))
+        factors[k] = {"score": round(factor_safety, 2), "weight": round(w, 4)}
+        total_risk += w * risks[k]
+
+    safety_score = max(0.0, min(100.0, 100.0 - total_risk))
+    return {
+        "safety_score": round(safety_score, 2),
+        "risk_level": safety_label(safety_score),
+        "factors": factors,
+        "valid_until": iso_after_minutes(15),
+        "meta": {
+            "weather_level": wx["level"],
+            "weather_warnings": wx["warns"] or ["none"],
+            "point_count": len(points),
+            "use_dynamic_zones": use_dynamic_zones,
+        },
+    }
 
 
 def haversine_m(lng1: float, lat1: float, lng2: float, lat2: float) -> float:
@@ -472,7 +658,7 @@ def plan_route(req: RouteRequest):
     def run_a_star(with_highrisk: bool) -> List[List[float]]:
         open_set = {start}
         came_from = {}
-        g_score = {start: 0}
+        g_score = {start: 0.0}
         f_score = {start: heuristic(start, end)}
         path = []
 
@@ -614,6 +800,127 @@ def plan_route(req: RouteRequest):
             },
         },
     }
+
+
+@app.post("/api/v1/corridor")
+def corridor_alias(req: RouteRequest):
+    """Compatibility endpoint for requirement doc naming."""
+    return plan_route(req)
+
+
+@app.get("/api/v1/nfz")
+def get_nfz():
+    """Requirement-aligned endpoint: list current no-fly zones."""
+    if not RAW_GEOJSON_DATA:
+        return {"status": "error", "message": "未能加载本地 GeoJSON 数据"}
+    fc = build_nfz_feature_collection()
+    return {"status": "success", "data": fc, "count": len(fc.get("features", []))}
+
+
+@app.get("/api/v1/nfz/{zone_id}")
+def get_nfz_by_id(zone_id: str):
+    """Requirement-aligned endpoint: get one no-fly zone detail by id."""
+    fc = build_nfz_feature_collection()
+    for feat in fc.get("features", []):
+        if (feat.get("properties") or {}).get("zone_id") == zone_id:
+            return {"status": "success", "data": feat}
+    return {"status": "error", "message": f"Zone not found: {zone_id}"}
+
+
+@app.get("/api/v1/hrz")
+def get_hrz(dynamic: bool = True):
+    """Requirement-aligned endpoint: list current high-risk zones."""
+    try:
+        if dynamic:
+            dz = get_zones_dynamic()
+            if dz.get("status") != "success":
+                return dz
+            fc = dz["data"]["highrisk"]
+            return {"status": "success", "data": fc, "count": len(fc.get("features", [])), "meta": dz.get("meta")}
+        return get_highrisk_static()
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
+@app.post("/api/v1/safety-score")
+def get_safety_score(req: SafetyScoreRequest):
+    """Requirement-aligned endpoint: evaluate safety score for location/path."""
+    try:
+        if req.location is None and (not req.path):
+            return {"status": "error", "message": "Either location or path must be provided"}
+        points: List[SafetyLocation] = []
+        if req.location is not None:
+            points.append(req.location)
+        if req.path:
+            points.extend(req.path)
+        result = compute_safety_score(points, req.use_dynamic_zones, req.weights)
+        return {"status": "success", **result}
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
+@app.get("/api/v1/airspace/status")
+def get_airspace_status():
+    """Requirement-aligned endpoint: global airspace summary."""
+    try:
+        dz = get_zones_dynamic()
+        if dz.get("status") != "success":
+            return dz
+        nfz_count = len(dz["data"]["nofly"].get("features", []))
+        hrz_count = len(dz["data"]["highrisk"].get("features", []))
+        meta = dz.get("meta", {})
+        return {
+            "status": "success",
+            "summary": {
+                "overall_risk_level": meta.get("level", "UNKNOWN"),
+                "risk_score": meta.get("risk_score", 0),
+                "active_warnings": meta.get("warnings", []),
+                "nfz_count": nfz_count,
+                "hrz_count": hrz_count,
+                "updated_at": utc_now_iso(),
+            },
+        }
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
+@app.get("/api/v1/alerts")
+def get_alerts():
+    """Requirement-aligned endpoint: simplified real-time alerts."""
+    try:
+        wx = get_weather_context()
+        alerts: List[Dict[str, Any]] = []
+        now_iso = utc_now_iso()
+        valid_until = iso_after_minutes(15)
+
+        if wx["warns"]:
+            for i, w in enumerate(wx["warns"], start=1):
+                alerts.append(
+                    {
+                        "alert_id": f"WX-{i:03d}",
+                        "severity": "HIGH" if wx["level"] == "CRITICAL" else "MEDIUM",
+                        "reason": w,
+                        "source": "HKO",
+                        "created_at": now_iso,
+                        "valid_until": valid_until,
+                    }
+                )
+
+        if wx["level"] == "CRITICAL":
+            alerts.append(
+                {
+                    "alert_id": "AIRSPACE-001",
+                    "severity": "HIGH",
+                    "reason": "Dynamic zone expansion is active",
+                    "source": "UTM_CORE",
+                    "created_at": now_iso,
+                    "valid_until": valid_until,
+                }
+            )
+
+        return {"status": "success", "alerts": alerts, "count": len(alerts), "generated_at": now_iso}
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
 
 
 @app.post("/api/v1/geofence/check")
@@ -802,5 +1109,6 @@ if __name__ == "__main__":
     import uvicorn
 
     uvicorn.run(app, host="127.0.0.1", port=8000)
+
 
 
