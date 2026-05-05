@@ -77,6 +77,8 @@ def test_hrz_and_airspace_status() -> None:
     assert sb["status"] == "success"
     assert "summary" in sb
     assert "overall_risk_level" in sb["summary"]
+    assert "nfz_count" in sb["summary"]
+    assert "hrz_count" in sb["summary"]
 
 
 def test_safety_score_and_alerts() -> None:
@@ -96,4 +98,27 @@ def test_safety_score_and_alerts() -> None:
     ab = a.json()
     assert ab["status"] == "success"
     assert "count" in ab
+
+
+def test_safety_score_invalid_weights() -> None:
+    bad_key_payload = {
+        "location": {"lat": 22.305, "lon": 114.105, "alt": 120},
+        "weights": {"weather": 0.5, "unknown_factor": 0.5},
+    }
+    r1 = client.post("/api/v1/safety-score", json=bad_key_payload)
+    assert r1.status_code == 200
+    b1 = r1.json()
+    assert b1["status"] == "error"
+    assert "Unknown weight keys" in b1["message"]
+
+    zero_sum_payload = {
+        "location": {"lat": 22.305, "lon": 114.105, "alt": 120},
+        "weights": {"weather": 0, "crowd_density": 0},
+    }
+    r2 = client.post("/api/v1/safety-score", json=zero_sum_payload)
+    assert r2.status_code == 200
+    b2 = r2.json()
+    assert b2["status"] == "error"
+    assert "weights sum must be > 0" in b2["message"]
+
 

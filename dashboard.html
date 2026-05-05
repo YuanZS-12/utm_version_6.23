@@ -57,89 +57,79 @@
     <div id="map"></div>
 
     <script>
-        // 1. 初始化 3D 地图 (使用深色科技感底图)
         const map = new maplibregl.Map({
             container: 'map',
-            style: 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json', // 极简暗黑底图
-            center: [114.15, 22.30], // 香港维多利亚港中心
+            style: 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json',
+            center: [114.15, 22.30],
             zoom: 10.5,
-            pitch: 55, // 开启 55 度倾斜角，凸显 3D 效果
-            bearing: -15 // 稍微旋转一下视角
+            pitch: 55,
+            bearing: -15
         });
 
-        // 添加 3D 建筑控制 (让地图更真实)
         map.addControl(new maplibregl.NavigationControl(), 'top-right');
 
-        // 当地图加载完毕后执行...
-        map.on('load', async () => {
-            console.log("地图加载完毕，正在连接后端 API...");
+        function renderAirspaceSummary(summary) {
+            const riskEl = document.getElementById('risk-level');
+            const regEl = document.getElementById('reg-basis');
+            const actEl = document.getElementById('action-text');
+            const level = summary.overall_risk_level || 'UNKNOWN';
+            const score = summary.risk_score || 0;
+            riskEl.innerText = `${level} (score ${score})`;
+            if (String(level).indexOf('CRITICAL') >= 0) {
+                riskEl.className = 'value status-high';
+                actEl.innerText = '建议暂停飞行任务并启用动态禁飞扩展';
+            } else if (String(level).indexOf('MODERATE') >= 0) {
+                riskEl.className = 'value';
+                riskEl.style.color = '#ffaa00';
+                actEl.innerText = '允许飞行，建议提高安全缓冲与巡检频率';
+            } else {
+                riskEl.className = 'value status-low';
+                actEl.innerText = '空域状态正常，可按计划飞行';
+            }
+            regEl.innerText = `NFZ=${summary.nfz_count} | HRZ=${summary.hrz_count} | warnings=${(summary.active_warnings || []).length}`;
+        }
 
-            // ----------------------------------------------------
-            // 模块 A：获取静态禁飞区数据并在 3D 地图上拔地而起
-            // ----------------------------------------------------
-
-
-            // ----------------------------------------------------
-            // 模块 B：获取你刚才截图里的实时气象/风险动态 API
-            // ----------------------------------------------------
+        async function refreshStatus() {
+            const statusEl = document.getElementById('sys-status');
             try {
-                // 【注意】这里换成了你截图里实际请求的路径
-                const dynamicRes = await fetch('http://127.0.0.1:8000/api/v1/risk/dynamic');
-                const riskData = await dynamicRes.json();
+                const res = await fetch('http://127.0.0.1:8000/api/v1/airspace/status');
+                const data = await res.json();
+                if (data.status !== 'success' || !data.summary) throw new Error('invalid airspace payload');
+                statusEl.innerText = 'API ONLINE (实况连接)';
+                statusEl.style.color = '#00ffcc';
+                renderAirspaceSummary(data.summary);
+            } catch (err) {
+                statusEl.innerText = 'API DISCONNECTED (后端断开)';
+                statusEl.className = 'value status-high';
+            }
+        }
 
-                // 将后端数据显示到前端 UI 面板上
-                document.getElementById('sys-status').innerText = 'API ONLINE (实况连接)';
-                document.getElementById('sys-status').style.color = '#00ffcc';
-            // ----------------------------------------------------
-            // 模块 A：获取静态禁飞区数据并在 3D 地图上拔地而起
-            // ----------------------------------------------------
+        async function loadStaticNofly() {
             try {
-                // 1. 请求后端的静态禁飞区接口 (修正了正确的 API 路径)
                 const zonesRes = await fetch('http://127.0.0.1:8000/api/v1/zones/static');
                 const zonesJson = await zonesRes.json();
-
-                // 2. 极其关键：把真正的地图数据从咱们后端的包装盒里“掏”出来！
-                const pureGeoJson = zonesJson.data;
-
-                // 3. 把纯净的地图数据喂给 3D 引擎
-                map.addSource('hk-nofly-zones', {
-                    'type': 'geojson',
-                    'data': pureGeoJson
-                });
-
-                // 4. 画出 3D 立体的红色激光墙 (Geofence)
+                if (zonesJson.status !== 'success' || !zonesJson.data) return;
+                map.addSource('hk-nofly-zones', { type: 'geojson', data: zonesJson.data });
                 map.addLayer({
-                    'id': 'nofly-3d-walls',
-                    'type': 'fill-extrusion',
-                    'source': 'hk-nofly-zones',
-                    'paint': {
-                        'fill-extrusion-color': '#ff0033', // 警示红
-                        'fill-extrusion-height': 600,      // 电子围栏拉伸到 600 米高空
+                    id: 'nofly-3d-walls',
+                    type: 'fill-extrusion',
+                    source: 'hk-nofly-zones',
+                    paint: {
+                        'fill-extrusion-color': '#ff0033',
+                        'fill-extrusion-height': 600,
                         'fill-extrusion-base': 0,
-                        'fill-extrusion-opacity': 0.45     // 半透明激光质感
+                        'fill-extrusion-opacity': 0.45
                     }
                 });
-                console.log("✅ 3D 禁飞区渲染成功！");
-            } catch (err) {
-                console.error("加载 3D 禁飞区失败", err);
+            } catch (_err) {
+                // Keep legacy dashboard resilient even if static layer load fails.
             }
-                // 根据状态改变颜色
-                const riskEl = document.getElementById('risk-level');
-                riskEl.innerText = riskData.risk_assessment.level;
-                if(riskData.risk_assessment.score === 0) {
-                    riskEl.className = 'value status-low';
-                } else {
-                    riskEl.className = 'value status-high';
-                }
+        }
 
-                document.getElementById('reg-basis').innerText = riskData.risk_assessment.regulatory_basis;
-                document.getElementById('action-text').innerText = riskData.risk_assessment.system_action;
-
-            } catch (err) {
-                document.getElementById('sys-status').innerText = 'API DISCONNECTED (后端断开)';
-                document.getElementById('sys-status').className = 'value status-high';
-                console.error("无法连接后端风险 API: ", err);
-            }
+        map.on('load', async () => {
+            await loadStaticNofly();
+            await refreshStatus();
+            setInterval(refreshStatus, 30000);
         });
     </script>
 </body>

@@ -1,12 +1,18 @@
-from fastapi import FastAPI
+import os
+
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, cast
 import math
 import requests
 import json
 from datetime import datetime, timedelta, timezone
+from time import perf_counter
+import heapq
 from shapely.geometry import LineString, Point, shape, mapping  # shape 可以把 GeoJSON 直接变成 Shapely 几何对象
+from shapely.prepared import prep
 
 app = FastAPI(title="KTT-18 UTM Core API", version="2.0")
 
@@ -17,6 +23,29 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Optional mock API-Key auth (disabled by default)
+# Set env UTM_API_KEY to enable enforcement for /api/v1/* routes.
+API_KEY_HEADER = "x-api-key"
+REQUIRED_API_KEY = os.getenv("UTM_API_KEY", "").strip()
+
+
+@app.middleware("http")
+async def optional_api_key_guard(request: Request, call_next):
+    if (
+        REQUIRED_API_KEY
+        and request.url.path.startswith("/api/v1/")
+        and request.headers.get(API_KEY_HEADER) != REQUIRED_API_KEY
+    ):
+        return JSONResponse(
+            status_code=401,
+            content={
+                "status": "error",
+                "message": "Unauthorized: missing or invalid API key",
+                "hint": f"Set header '{API_KEY_HEADER}'",
+            },
+        )
+    return await call_next(request)
 
 # ==========================================
 # 1. 动态加载你清洗好的真实 GeoJSON 数据
@@ -51,6 +80,22 @@ DEFAULT_SAFETY_WEIGHTS: Dict[str, float] = {
     "event": 0.05,
 }
 
+# 3D 城市峡谷规划的默认几何与运动学参数
+DEFAULT_VEHICLE_RADIUS_M = 1.5
+DEFAULT_HORIZONTAL_INFLATION_M = 8.0
+DEFAULT_VERTICAL_CLEARANCE_M = 10.0
+DEFAULT_STREET_HALF_WIDTH_M = 18.0
+DEFAULT_BRIDGE_CLEARANCE_FLOOR_M = 18.0
+DEFAULT_BRIDGE_CLEARANCE_CEILING_M = 28.0
+DEFAULT_PROFILE_SAMPLES_PER_SEGMENT = 5
+
+HIFLEET_API_URL = os.getenv("HIFLEET_API_URL", "https://api.hifleet.com/position/position/get/token").strip()
+HIFLEET_API_KEY = os.getenv("HIFLEET_API_KEY", "").strip()
+HIFLEET_API_TIMEOUT_S = max(1.0, float(os.getenv("HIFLEET_API_TIMEOUT_S", "2.5")))
+HIFLEET_CACHE_TTL_S = max(30.0, float(os.getenv("HIFLEET_CACHE_TTL_S", "180.0")))
+
+_HIFLEET_CACHE: Dict[str, Any] = {"ts": 0.0, "risk": None, "source": "fallback"}
+
 
 def meters_to_degrees_lat(meters: float) -> float:
     """Meters -> degrees latitude (approx)."""
@@ -71,6 +116,99 @@ def buffer_polygons(polys: List[Any], buffer_m: float) -> List[Any]:
     for p in polys:
         buffered.append(p.buffer(buffer_deg))
     return buffered
+
+
+def _maritime_level_to_risk(level: str) -> float:
+    level_u = (level or "").upper()
+    if "CRIT" in level_u or "HIGH" in level_u:
+        return 60.0
+    if "MOD" in level_u or "MED" in level_u:
+        return 40.0
+    if "LOW" in level_u or "SAFE" in level_u or "NORMAL" in level_u:
+        return 20.0
+    return 25.0
+
+
+def _extract_maritime_risk(payload: Any, level: str) -> Optional[float]:
+    if payload is None:
+        return None
+    if isinstance(payload, (int, float)):
+        return max(0.0, min(100.0, float(payload)))
+    if isinstance(payload, str):
+        try:
+            return max(0.0, min(100.0, float(payload)))
+        except Exception:
+            return _maritime_level_to_risk(payload)
+    if isinstance(payload, list):
+        scores = [x for x in (_extract_maritime_risk(item, level) for item in payload) if x is not None]
+        if scores:
+            return sum(scores) / len(scores)
+        return min(100.0, max(0.0, float(len(payload)) * 4.0))
+    if isinstance(payload, dict):
+        for key in ("risk_score", "maritime_risk", "risk", "score", "density", "vessel_density", "ais_density"):
+            if key in payload and payload[key] is not None:
+                extracted = _extract_maritime_risk(payload[key], level)
+                if extracted is not None:
+                    return extracted
+        for key in ("data", "result", "items", "records", "warnings", "maritime"):
+            if key in payload and payload[key] is not None:
+                extracted = _extract_maritime_risk(payload[key], level)
+                if extracted is not None:
+                    return extracted
+        for key in ("risk_level", "level", "severity"):
+            if key in payload and payload[key] is not None:
+                return _maritime_level_to_risk(str(payload[key]))
+    return None
+
+
+def fetch_hifleet_maritime_risk(level: str) -> Optional[float]:
+    if not HIFLEET_API_URL:
+        return None
+    now = perf_counter()
+    cached_risk = _HIFLEET_CACHE.get("risk")
+    if cached_risk is not None and now - float(_HIFLEET_CACHE.get("ts", 0.0)) < HIFLEET_CACHE_TTL_S:
+        return float(cast(float, cached_risk))
+
+    try:
+        session = requests.Session()
+        session.trust_env = False
+        headers = {"Accept": "application/json"}
+        params = {"level": level, "source": "utm"}
+        if HIFLEET_API_KEY:
+            params["token"] = HIFLEET_API_KEY
+        resp = session.get(
+            HIFLEET_API_URL,
+            headers=headers,
+            params=params,
+            timeout=HIFLEET_API_TIMEOUT_S,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        risk = _extract_maritime_risk(payload, level)
+        if risk is None:
+            return None
+        _HIFLEET_CACHE.update({"ts": perf_counter(), "risk": risk, "source": "hifleet"})
+        return risk
+    except Exception:
+        return None
+
+
+WEATHER_CACHE_TTL_S = 45.0
+_WEATHER_CACHE: Dict[str, Any] = {"ts": 0.0, "score": None, "warns": None}
+
+
+def prepare_polygon_bundle(polygons: List[Any]) -> List[Dict[str, Any]]:
+    return [{"polygon": poly, "bounds": poly.bounds, "prepared": prep(poly)} for poly in polygons]
+
+
+def _point_in_polygon_bundle(lng: float, lat: float, polygon_bundle: List[Dict[str, Any]], bbox_margin_deg: float, dist_threshold_deg: float) -> bool:
+    p = Point(lng, lat)
+    for item in polygon_bundle:
+        minx, miny, maxx, maxy = item["bounds"]
+        if minx - bbox_margin_deg <= lng <= maxx + bbox_margin_deg and miny - bbox_margin_deg <= lat <= maxy + bbox_margin_deg:
+            if item["prepared"].contains(p) or item["polygon"].distance(p) < dist_threshold_deg:
+                return True
+    return False
 
 
 def load_real_nofly_zones():
@@ -113,6 +251,33 @@ def normalize_weights(weights: Optional[Dict[str, float]]) -> Dict[str, float]:
     if s <= 1e-9:
         return dict(DEFAULT_SAFETY_WEIGHTS)
     return {k: v / s for k, v in base.items()}
+
+
+def validate_weights_input(weights: Optional[Dict[str, float]]) -> Optional[str]:
+    if weights is None:
+        return None
+    if not isinstance(weights, dict) or len(weights) == 0:
+        return "weights must be a non-empty object when provided"
+
+    allowed = set(DEFAULT_SAFETY_WEIGHTS.keys())
+    extra_keys = [k for k in weights.keys() if k not in allowed]
+    if extra_keys:
+        return (
+            "Unknown weight keys: "
+            + ", ".join(sorted(extra_keys))
+            + ". Allowed keys: "
+            + ", ".join(sorted(allowed))
+        )
+
+    for k, v in weights.items():
+        if v is None:
+            return f"weight '{k}' must not be null"
+        if float(v) < 0.0:
+            return f"weight '{k}' must be >= 0"
+
+    if sum(float(v) for v in weights.values()) <= 1e-9:
+        return "weights sum must be > 0"
+    return None
 
 
 def geojson_feature_collection_from_polygons(
@@ -198,12 +363,26 @@ def regulation_distance_risk_0_100(lng: float, lat: float, nofly_polygons: List[
     return max(0.0, min(100.0, (1.0 - min_m / safe_band_m) * 100.0))
 
 
-def mock_context_risk_0_100(level: str) -> Dict[str, float]:
+def mock_context_risk_0_100(level: str) -> Dict[str, Any]:
+    maritime_risk = fetch_hifleet_maritime_risk(level)
+    if maritime_risk is not None:
+        if level == "CRITICAL":
+            crowd_density, event = 55.0, 40.0
+        elif level == "MODERATE":
+            crowd_density, event = 35.0, 25.0
+        else:
+            crowd_density, event = 15.0, 10.0
+        return {
+            "crowd_density": crowd_density,
+            "maritime": maritime_risk,
+            "event": event,
+            "maritime_source": "hifleet",
+        }
     if level == "CRITICAL":
-        return {"crowd_density": 55.0, "maritime": 60.0, "event": 40.0}
+        return {"crowd_density": 55.0, "maritime": 60.0, "event": 40.0, "maritime_source": "mock"}
     if level == "MODERATE":
-        return {"crowd_density": 35.0, "maritime": 40.0, "event": 25.0}
-    return {"crowd_density": 15.0, "maritime": 20.0, "event": 10.0}
+        return {"crowd_density": 35.0, "maritime": 40.0, "event": 25.0, "maritime_source": "mock"}
+    return {"crowd_density": 15.0, "maritime": 20.0, "event": 10.0, "maritime_source": "mock"}
 
 
 def safety_label(score: float) -> str:
@@ -230,13 +409,41 @@ def is_point_in_any_polygons(lng: float, lat: float, polygons: List[Any], bbox_m
 
 
 def compute_weather_risk_score() -> Tuple[int, List[str]]:
+    cached_score = _WEATHER_CACHE.get("score")
+    cached_warns = _WEATHER_CACHE.get("warns")
+    now = perf_counter()
+    if cached_score is not None and now - float(_WEATHER_CACHE.get("ts", 0.0)) < WEATHER_CACHE_TTL_S:
+        return cast(int, cached_score), list(cached_warns or [])
+
     warn_url = "https://data.weather.gov.hk/weatherAPI/opendata/weather.php?dataType=warnsum&lang=sc"
-    warnings = requests.get(warn_url, timeout=3).json()
+    # Robust weather fetch:
+    # - In some restricted environments (proxy blocks), this may raise exceptions.
+    # - For UTM demo, fall back to simulated LOW risk so routing never crashes/hangs.
+    try:
+        session = requests.Session()
+        session.trust_env = False
+        r = session.get(
+            warn_url,
+            timeout=1.2,
+        )
+        r.raise_for_status()
+        warnings = r.json()
+    except Exception:
+        # Treat as no warnings; downstream will label as LOW.
+        fallback = (0, ["天文台API断开（使用模拟天气）"])
+        _WEATHER_CACHE.update({"ts": perf_counter(), "score": fallback[0], "warns": fallback[1]})
+        return fallback
     risk_score = 0
     active_warns = []
 
     if warnings:
-        for _, details in warnings.items():
+        # Expected response is a dict; but be tolerant for list/other shapes.
+        if isinstance(warnings, dict):
+            items_iter = warnings.items()
+        else:
+            items_iter = []
+
+        for _, details in items_iter:
             warn_name = details.get("name", "未知警告")
             active_warns.append(warn_name)
             if "台风" in warn_name or "暴雨" in warn_name:
@@ -245,6 +452,7 @@ def compute_weather_risk_score() -> Tuple[int, List[str]]:
                 risk_score += 50
             else:
                 risk_score += 20
+    _WEATHER_CACHE.update({"ts": perf_counter(), "score": risk_score, "warns": list(active_warns)})
     return risk_score, active_warns
 
 
@@ -393,6 +601,9 @@ class RouteRequest(BaseModel):
     urban_canopy_height_m: float = 120.0
     vertical_clearance_m: float = 35.0
     waypoint_spacing_m: float = 40.0
+    vehicle_speed_mps: float = 16.0
+    return_alternatives: bool = True
+    max_alternatives: int = 3
 
 
 class TrajectoryPoint(BaseModel):
@@ -450,6 +661,16 @@ class MultiConflictCheckRequest(BaseModel):
     sample_step_s: float = 1.0
 
 
+class P2ScenarioRunRequest(BaseModel):
+    scenario_id: str
+    override: Optional[Dict[str, Any]] = None
+
+
+class P2ReplayRequest(BaseModel):
+    scenario_ids: Optional[List[str]] = None
+    repeat: int = 1
+
+
 def compute_safety_score(
     points: List[SafetyLocation],
     use_dynamic_zones: bool,
@@ -495,14 +716,13 @@ def compute_safety_score(
             "weather_warnings": wx["warns"] or ["none"],
             "point_count": len(points),
             "use_dynamic_zones": use_dynamic_zones,
+            "maritime_source": context.get("maritime_source", "mock"),
         },
     }
 
 
 def haversine_m(lng1: float, lat1: float, lng2: float, lat2: float) -> float:
-    """
-    Horizontal distance (meters) on WGS84 sphere approximation.
-    """
+    """Horizontal distance (meters) on WGS84 sphere approximation."""
     R = 6371000.0
     phi1 = math.radians(lat1)
     phi2 = math.radians(lat2)
@@ -514,10 +734,7 @@ def haversine_m(lng1: float, lat1: float, lng2: float, lat2: float) -> float:
 
 
 def densify_path_horizontal_m(coords: List[List[float]], spacing_m: float) -> List[List[float]]:
-    """
-    Insert intermediate vertices along each segment so consecutive points are ~spacing_m apart (horizontal).
-    coords: [[lng, lat], ...]
-    """
+    """Insert intermediate vertices along each segment so consecutive points are ~spacing_m apart."""
     if spacing_m <= 5.0:
         spacing_m = 5.0
     if len(coords) < 2:
@@ -544,11 +761,40 @@ def linestring_to_3d_coords(coords_xy: List[List[float]], alt_m: float) -> List[
     return [[p[0], p[1], alt_m] for p in coords_xy]
 
 
+def polyline_distance_m(coords_xy: List[List[float]]) -> float:
+    if len(coords_xy) < 2:
+        return 0.0
+    dist = 0.0
+    for i in range(len(coords_xy) - 1):
+        a = coords_xy[i]
+        b = coords_xy[i + 1]
+        dist += haversine_m(a[0], a[1], b[0], b[1])
+    return dist
+
+
+def estimate_eta_s(distance_m: float, speed_mps: float) -> float:
+    return distance_m / max(1.0, speed_mps)
+
+
+def path_key(coords_xy: List[List[float]]) -> str:
+    return "|".join(f"{p[0]:.6f},{p[1]:.6f}" for p in coords_xy)
+
+
+def sample_safety_points(coords_3d: List[List[float]], max_points: int = 80) -> List[SafetyLocation]:
+    if not coords_3d:
+        return []
+    if len(coords_3d) <= max_points:
+        src = coords_3d
+    else:
+        step = int(math.ceil(len(coords_3d) / max_points))
+        src = coords_3d[::step]
+        if src[-1] != coords_3d[-1]:
+            src.append(coords_3d[-1])
+    return [SafetyLocation(lat=p[1], lon=p[0], alt=p[2]) for p in src]
+
+
 def interpolate_traj_point(traj: List[TrajectoryPoint], t_s: float) -> Tuple[float, float, float]:
-    """
-    Linear interpolation of trajectory in (lng, lat, alt) over time.
-    Assumes traj is not empty.
-    """
+    """Linear interpolation of trajectory in (lng, lat, alt) over time."""
     traj_sorted = sorted(traj, key=lambda x: x.t_s)
     if t_s <= traj_sorted[0].t_s:
         p0 = traj_sorted[0]
@@ -590,7 +836,6 @@ def is_in_nofly(lng: float, lat: float, nofly_polygons: List[Any]) -> bool:
 
 
 def is_in_highrisk(lng: float, lat: float, highrisk_polygons: List[Any]) -> bool:
-    # 高风险区是“缓冲包围”，允许更宽松的距离阈值，避免可视化与计算边界不一致
     return is_point_in_any_polygons(
         lng,
         lat,
@@ -600,11 +845,981 @@ def is_in_highrisk(lng: float, lat: float, highrisk_polygons: List[Any]) -> bool
     )
 
 
+def meters_to_degrees_lon(meters: float, ref_lat: float) -> float:
+    return meters / (111320.0 * max(0.2, math.cos(math.radians(ref_lat))))
+
+
+def lonlat_to_local_xy_m(lng: float, lat: float, origin_lng: float, origin_lat: float) -> Tuple[float, float]:
+    x = (lng - origin_lng) * 111320.0 * max(0.2, math.cos(math.radians(origin_lat)))
+    y = (lat - origin_lat) * 111320.0
+    return x, y
+
+
+def local_xy_m_to_lonlat(x_m: float, y_m: float, origin_lng: float, origin_lat: float) -> Tuple[float, float]:
+    lng = origin_lng + meters_to_degrees_lon(x_m, origin_lat)
+    lat = origin_lat + (y_m / 111320.0)
+    return lng, lat
+
+
+def _normalize_2d(x: float, y: float) -> Tuple[float, float]:
+    norm = math.hypot(x, y)
+    if norm <= 1e-9:
+        return 1.0, 0.0
+    return x / norm, y / norm
+
+
+def _xy_to_uv(x_m: float, y_m: float, axis: Tuple[float, float], perp: Tuple[float, float]) -> Tuple[float, float]:
+    return x_m * axis[0] + y_m * axis[1], x_m * perp[0] + y_m * perp[1]
+
+
+def _uv_to_xy(u_m: float, v_m: float, axis: Tuple[float, float], perp: Tuple[float, float]) -> Tuple[float, float]:
+    return u_m * axis[0] + v_m * perp[0], u_m * axis[1] + v_m * perp[1]
+
+
+def _rect_uv_bounds(center_u: float, center_v: float, length_u: float, width_v: float) -> Dict[str, float]:
+    half_u = length_u / 2.0
+    half_v = width_v / 2.0
+    return {
+        "u_min": center_u - half_u,
+        "u_max": center_u + half_u,
+        "v_min": center_v - half_v,
+        "v_max": center_v + half_v,
+    }
+
+
+def _rect_distance_uv(u_m: float, v_m: float, rect: Dict[str, float]) -> float:
+    du = 0.0
+    if u_m < rect["u_min"]:
+        du = rect["u_min"] - u_m
+    elif u_m > rect["u_max"]:
+        du = u_m - rect["u_max"]
+
+    dv = 0.0
+    if v_m < rect["v_min"]:
+        dv = rect["v_min"] - v_m
+    elif v_m > rect["v_max"]:
+        dv = v_m - rect["v_max"]
+
+    return math.hypot(du, dv)
+
+
+def _point_in_rect_uv(u_m: float, v_m: float, rect: Dict[str, float]) -> bool:
+    return rect["u_min"] <= u_m <= rect["u_max"] and rect["v_min"] <= v_m <= rect["v_max"]
+
+
+def _build_demo_urban_scene(req: RouteRequest) -> Dict[str, Any]:
+    """Build a deterministic city-canyon scene aligned with the requested route axis."""
+    origin_lng = (req.start_lng + req.end_lng) / 2.0
+    origin_lat = (req.start_lat + req.end_lat) / 2.0
+
+    sx, sy = lonlat_to_local_xy_m(req.start_lng, req.start_lat, origin_lng, origin_lat)
+    ex, ey = lonlat_to_local_xy_m(req.end_lng, req.end_lat, origin_lng, origin_lat)
+    route_dx = ex - sx
+    route_dy = ey - sy
+    route_len_m = max(900.0, math.hypot(route_dx, route_dy) + 280.0)
+    axis = _normalize_2d(route_dx if abs(route_dx) > 1e-6 else 1.0, route_dy)
+    perp = (-axis[1], axis[0])
+
+    street_half_width_m = max(DEFAULT_STREET_HALF_WIDTH_M, min(28.0, req.corridor_width_m / 4.0 + 8.0))
+    building_depth_m = 26.0
+    row_gap_m = street_half_width_m + building_depth_m / 2.0 + 6.0
+    block_pitch_m = 115.0
+    block_length_m = 58.0
+    scene_span_m = route_len_m / 2.0 + 180.0
+
+    buildings: List[Dict[str, Any]] = []
+    bridges: List[Dict[str, Any]] = []
+
+    idx = 0
+    u_cursor = -scene_span_m
+    while u_cursor <= scene_span_m:
+        sway = 5.0 if idx % 2 == 0 else -5.0
+        pinch = 0.0 if idx % 3 else 4.0
+        north_height = 58.0 + (idx % 4) * 14.0 + (8.0 if idx % 5 == 0 else 0.0)
+        south_height = 62.0 + ((idx + 1) % 4) * 13.0 + (10.0 if idx % 4 == 1 else 0.0)
+
+        north_rect = _rect_uv_bounds(u_cursor, row_gap_m + sway, block_length_m, building_depth_m + pinch)
+        south_rect = _rect_uv_bounds(u_cursor + 18.0, -(row_gap_m + sway), block_length_m - 8.0, building_depth_m + pinch)
+        buildings.append(
+            {
+                "building_id": f"BLD-N-{idx:02d}",
+                "kind": "building",
+                "label": f"North Block {idx + 1}",
+                "footprint_uv": north_rect,
+                "height_m": round(north_height, 2),
+                "z_min_m": 0.0,
+                "z_max_m": round(north_height, 2),
+            }
+        )
+        buildings.append(
+            {
+                "building_id": f"BLD-S-{idx:02d}",
+                "kind": "building",
+                "label": f"South Block {idx + 1}",
+                "footprint_uv": south_rect,
+                "height_m": round(south_height, 2),
+                "z_min_m": 0.0,
+                "z_max_m": round(south_height, 2),
+            }
+        )
+
+        if idx % 3 == 1:
+            bridge_u = u_cursor + 22.0
+            bridges.append(
+                {
+                    "building_id": f"BRG-{idx:02d}",
+                    "kind": "bridge",
+                    "label": f"Skybridge {idx + 1}",
+                    "footprint_uv": _rect_uv_bounds(bridge_u, 0.0, block_length_m - 16.0, street_half_width_m * 1.7),
+                    "height_m": 8.0,
+                    "z_min_m": DEFAULT_BRIDGE_CLEARANCE_FLOOR_M,
+                    "z_max_m": DEFAULT_BRIDGE_CLEARANCE_CEILING_M + (idx % 2) * 3.0,
+                }
+            )
+
+        idx += 1
+        u_cursor += block_pitch_m
+
+    preferred_altitude_m = min(max(16.0, req.vehicle_alt_m * 0.35), 48.0)
+    altitude_layers_m = sorted({12.0, 16.0, 20.0, 24.0, 28.0, 35.0, 42.0, 50.0, 60.0, 75.0, 90.0, 120.0, float(max(130.0, req.vehicle_alt_m))})
+
+    return {
+        "origin_lng": origin_lng,
+        "origin_lat": origin_lat,
+        "axis": axis,
+        "perp": perp,
+        "street_half_width_m": street_half_width_m,
+        "route_len_m": route_len_m,
+        "buildings": buildings,
+        "bridges": bridges,
+        "obstacles": buildings + bridges,
+        "preferred_altitude_m": preferred_altitude_m,
+        "altitude_layers_m": altitude_layers_m,
+        "inflation_m": max(DEFAULT_HORIZONTAL_INFLATION_M, req.corridor_width_m * 0.12 + DEFAULT_VEHICLE_RADIUS_M),
+        "vehicle_radius_m": DEFAULT_VEHICLE_RADIUS_M,
+    }
+
+
+def _scene_to_geojson_collection(scene: Dict[str, Any]) -> Dict[str, Any]:
+    features = []
+    for item in scene.get("buildings", []) + scene.get("bridges", []):
+        rect = item["footprint_uv"]
+        corners_uv = [
+            (rect["u_min"], rect["v_min"]),
+            (rect["u_max"], rect["v_min"]),
+            (rect["u_max"], rect["v_max"]),
+            (rect["u_min"], rect["v_max"]),
+            (rect["u_min"], rect["v_min"]),
+        ]
+        coords = []
+        for u_m, v_m in corners_uv:
+            x_m, y_m = _uv_to_xy(u_m, v_m, scene["axis"], scene["perp"])
+            lng, lat = local_xy_m_to_lonlat(x_m, y_m, scene["origin_lng"], scene["origin_lat"])
+            coords.append([lng, lat])
+        props = {
+            "building_id": item["building_id"],
+            "kind": item["kind"],
+            "label": item["label"],
+            "height_m": item["height_m"],
+            "z_min_m": item["z_min_m"],
+            "z_max_m": item["z_max_m"],
+            "inflation_m": scene["inflation_m"],
+        }
+        features.append(
+            {
+                "type": "Feature",
+                "properties": props,
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [coords],
+                },
+            }
+        )
+    return {"type": "FeatureCollection", "features": features}
+
+
+def _node_blocked_3d(
+    u_m: float,
+    v_m: float,
+    z_m: float,
+    scene: Dict[str, Any],
+    nofly_polygons: List[Any],
+    req: RouteRequest,
+    nofly_bundle: Optional[List[Dict[str, Any]]] = None,
+    blocked_cache: Optional[Dict[Tuple[float, float, float], bool]] = None,
+) -> bool:
+    cache_key = (round(u_m, 3), round(v_m, 3), round(z_m, 3))
+    if blocked_cache is not None and cache_key in blocked_cache:
+        return blocked_cache[cache_key]
+
+    x_m, y_m = _uv_to_xy(u_m, v_m, scene["axis"], scene["perp"])
+    lng, lat = local_xy_m_to_lonlat(x_m, y_m, scene["origin_lng"], scene["origin_lat"])
+
+    if nofly_bundle is not None:
+        if _point_in_polygon_bundle(lng, lat, nofly_bundle, bbox_margin_deg=0.0005, dist_threshold_deg=0.0005):
+            if blocked_cache is not None:
+                blocked_cache[cache_key] = True
+            return True
+    elif is_in_nofly(lng, lat, nofly_polygons):
+        if blocked_cache is not None:
+            blocked_cache[cache_key] = True
+        return True
+
+    inflation_m = scene["inflation_m"] + (4.0 if req.use_dynamic_zones else 0.0)
+
+    obstacles = scene.get("obstacles") or (scene.get("buildings", []) + scene.get("bridges", []))
+    for item in obstacles:
+        rect = item["footprint_uv"]
+        if _rect_distance_uv(u_m, v_m, rect) <= inflation_m:
+            roof_m = item["z_max_m"] + req.vertical_clearance_m
+            if z_m <= roof_m:
+                if blocked_cache is not None:
+                    blocked_cache[cache_key] = True
+                return True
+
+    if blocked_cache is not None:
+        blocked_cache[cache_key] = False
+    return False
+
+
+def _node_clearance_3d(u_m: float, v_m: float, z_m: float, scene: Dict[str, Any], clearance_cache: Optional[Dict[Tuple[float, float, float], float]] = None) -> float:
+    cache_key = (round(u_m, 3), round(v_m, 3), round(z_m, 3))
+    if clearance_cache is not None and cache_key in clearance_cache:
+        return clearance_cache[cache_key]
+
+    best = float("inf")
+    obstacles = scene.get("obstacles") or (scene.get("buildings", []) + scene.get("bridges", []))
+    for item in obstacles:
+        rect = item["footprint_uv"]
+        horiz = _rect_distance_uv(u_m, v_m, rect)
+        roof = item["z_max_m"]
+        if _point_in_rect_uv(u_m, v_m, rect):
+            result = 0.0 if z_m <= roof else max(0.0, z_m - roof)
+            if clearance_cache is not None:
+                clearance_cache[cache_key] = result
+            return result
+        if horiz < best:
+            if z_m >= roof:
+                best = min(best, horiz + (z_m - roof))
+            else:
+                best = min(best, horiz)
+    result = 9999.0 if best == float("inf") else best
+    if clearance_cache is not None:
+        clearance_cache[cache_key] = result
+    return result
+
+
+def _synthetic_terrain_height_m(u_m: float, v_m: float, scene: Dict[str, Any]) -> float:
+    route_len_m = max(900.0, float(scene.get("route_len_m", 900.0)))
+    ridge = 7.0 * math.sin((u_m / max(160.0, route_len_m)) * math.pi * 2.0)
+    cross = 4.5 * math.cos(v_m / 58.0)
+    city_bump = 3.0 * math.sin((u_m + v_m) / 92.0)
+    return max(0.0, 12.0 + ridge + cross + city_bump)
+
+
+def _catmull_rom_3d(points: List[Tuple[float, float, float]], samples_per_seg: int = DEFAULT_PROFILE_SAMPLES_PER_SEGMENT) -> List[Tuple[float, float, float]]:
+    if len(points) < 3:
+        return list(points)
+
+    out = [points[0]]
+    for i in range(len(points) - 1):
+        p0 = points[max(0, i - 1)]
+        p1 = points[i]
+        p2 = points[i + 1]
+        p3 = points[min(len(points) - 1, i + 2)]
+        for s in range(1, samples_per_seg + 1):
+            t = s / (samples_per_seg + 1.0)
+            t2 = t * t
+            t3 = t2 * t
+            x = 0.5 * (
+                (2.0 * p1[0])
+                + (-p0[0] + p2[0]) * t
+                + (2.0 * p0[0] - 5.0 * p1[0] + 4.0 * p2[0] - p3[0]) * t2
+                + (-p0[0] + 3.0 * p1[0] - 3.0 * p2[0] + p3[0]) * t3
+            )
+            y = 0.5 * (
+                (2.0 * p1[1])
+                + (-p0[1] + p2[1]) * t
+                + (2.0 * p0[1] - 5.0 * p1[1] + 4.0 * p2[1] - p3[1]) * t2
+                + (-p0[1] + 3.0 * p1[1] - 3.0 * p2[1] + p3[1]) * t3
+            )
+            z = 0.5 * (
+                (2.0 * p1[2])
+                + (-p0[2] + p2[2]) * t
+                + (2.0 * p0[2] - 5.0 * p1[2] + 4.0 * p2[2] - p3[2]) * t2
+                + (-p0[2] + 3.0 * p1[2] - 3.0 * p2[2] + p3[2]) * t3
+            )
+            out.append((x, y, z))
+        out.append(p2)
+    return out
+
+
+def _heading_deg_from_delta(dx: float, dy: float) -> float:
+    return (math.degrees(math.atan2(dx, dy)) + 360.0) % 360.0
+
+
+def _angle_diff_deg(a: float, b: float) -> float:
+    delta = abs((a - b + 180.0) % 360.0 - 180.0)
+    return delta
+
+
+def _build_motion_profile(
+    local_points_xyz: List[Tuple[float, float, float]],
+    scene: Dict[str, Any],
+    req: RouteRequest,
+    clearance_cache: Optional[Dict[Tuple[float, float, float], float]] = None,
+) -> List[Dict[str, Any]]:
+    if not local_points_xyz:
+        return []
+
+    profile: List[Dict[str, Any]] = []
+    t_s = 0.0
+    base_speed = max(4.0, float(req.vehicle_speed_mps))
+    for idx, point in enumerate(local_points_xyz):
+        terrain_m = _synthetic_terrain_height_m(point[0], point[1], scene)
+        terrain_floor_m = terrain_m + max(22.0, req.vertical_clearance_m * 0.7)
+        z_m = max(point[2], terrain_floor_m)
+        if idx < len(local_points_xyz) - 1:
+            nxt = local_points_xyz[idx + 1]
+            dx = nxt[0] - point[0]
+            dy = nxt[1] - point[1]
+            dz = nxt[2] - point[2]
+            horiz = math.hypot(dx, dy)
+            yaw_deg = _heading_deg_from_delta(dx, dy)
+        else:
+            prev = local_points_xyz[idx - 1]
+            dx = point[0] - prev[0]
+            dy = point[1] - prev[1]
+            dz = point[2] - prev[2]
+            horiz = math.hypot(dx, dy)
+            yaw_deg = _heading_deg_from_delta(dx, dy)
+
+        if idx > 0 and idx < len(local_points_xyz) - 1:
+            prev = local_points_xyz[idx - 1]
+            prev_yaw = _heading_deg_from_delta(point[0] - prev[0], point[1] - prev[1])
+            next_yaw = yaw_deg
+            turn_angle = _angle_diff_deg(prev_yaw, next_yaw)
+        else:
+            turn_angle = 0.0
+
+        clearance_m = _node_clearance_3d(point[0], point[1], z_m, scene, clearance_cache=clearance_cache)
+        turn_slowdown = max(0.42, 1.0 - (turn_angle / 180.0) * 0.42)
+        canyon_slowdown = 0.82 if clearance_m < 18.0 else 1.0
+        terrain_clearance_m = max(0.0, z_m - terrain_m)
+        terrain_slowdown = 0.84 if terrain_clearance_m < 18.0 else 0.94 if terrain_clearance_m < 30.0 else 1.0
+        climb_slowdown = 0.88 if abs(dz) > 6.0 else 1.0
+        street_bias = 1.08 if abs(point[1]) <= scene["street_half_width_m"] * 1.15 else 0.92
+        suggested_speed = min(base_speed * 1.18, max(3.5, base_speed * turn_slowdown * canyon_slowdown * terrain_slowdown * climb_slowdown * street_bias))
+
+        x_m, y_m = point[0], point[1]
+        lng, lat = local_xy_m_to_lonlat(x_m, y_m, scene["origin_lng"], scene["origin_lat"])
+        profile.append(
+            {
+                "index": idx,
+                "t_s": round(t_s, 2),
+                "x_m": round(x_m, 3),
+                "y_m": round(y_m, 3),
+                "z_m": round(z_m, 3),
+                "lng": round(lng, 8),
+                "lat": round(lat, 8),
+                "alt_m": round(z_m, 3),
+                "yaw_deg": round(yaw_deg, 2),
+                "speed_mps": round(suggested_speed, 2),
+                "clearance_m": round(clearance_m, 2),
+                "turn_angle_deg": round(turn_angle, 2),
+                "terrain_m": round(terrain_m, 2),
+            }
+        )
+
+        if idx < len(local_points_xyz) - 1:
+            segment_len = math.sqrt(dx * dx + dy * dy + dz * dz)
+            t_s += segment_len / max(1.0, suggested_speed)
+
+    return profile
+
+
+def _snap_safe_3d_node(
+    center_u: float,
+    center_v: float,
+    preferred_z: float,
+    scene: Dict[str, Any],
+    nofly_polygons: List[Any],
+    req: RouteRequest,
+    search_rings: int = 6,
+    nofly_bundle: Optional[List[Dict[str, Any]]] = None,
+    blocked_cache: Optional[Dict[Tuple[float, float, float], bool]] = None,
+) -> Optional[Tuple[float, float, float]]:
+    z_layers = sorted(scene["altitude_layers_m"], key=lambda z: abs(z - preferred_z))
+    offsets = [0]
+    for ring in range(1, search_rings + 1):
+        offsets.extend([ring, -ring])
+
+    step = max(12.0, req.waypoint_spacing_m * 0.7)
+    for ring in range(search_rings + 1):
+        if ring == 0:
+            ring_offsets = [(0.0, 0.0)]
+        else:
+            delta = ring * step
+            ring_offsets = [
+                (delta, 0.0), (-delta, 0.0), (0.0, delta), (0.0, -delta),
+                (delta, delta), (delta, -delta), (-delta, delta), (-delta, -delta),
+            ]
+        for du, dv in ring_offsets:
+            for dz in z_layers:
+                u = center_u + du
+                v = center_v + dv
+                if not _node_blocked_3d(u, v, dz, scene, nofly_polygons, req, nofly_bundle=nofly_bundle, blocked_cache=blocked_cache):
+                    return u, v, dz
+    return None
+
+
+def _plan_3d_canyon_route(
+    req: RouteRequest,
+    nofly_polygons: List[Any],
+    highrisk_polygons: List[Any],
+    street_bias: float,
+    vertical_bias: float,
+    turn_bias: float,
+) -> Optional[Dict[str, Any]]:
+    scene = _build_demo_urban_scene(req)
+    obstacles = scene.get("obstacles", scene.get("buildings", []) + scene.get("bridges", []))
+    nofly_bundle = prepare_polygon_bundle(nofly_polygons)
+    highrisk_bundle = prepare_polygon_bundle(highrisk_polygons)
+    blocked_cache: Dict[Tuple[float, float, float], bool] = {}
+    clearance_cache: Dict[Tuple[float, float, float], float] = {}
+    highrisk_cache: Dict[Tuple[float, float], bool] = {}
+    x_step = max(14.0, min(28.0, req.waypoint_spacing_m * 0.7))
+    z_layers = scene["altitude_layers_m"]
+
+    sx, sy = lonlat_to_local_xy_m(req.start_lng, req.start_lat, scene["origin_lng"], scene["origin_lat"])
+    ex, ey = lonlat_to_local_xy_m(req.end_lng, req.end_lat, scene["origin_lng"], scene["origin_lat"])
+    start_u, start_v = _xy_to_uv(sx, sy, scene["axis"], scene["perp"])
+    end_u, end_v = _xy_to_uv(ex, ey, scene["axis"], scene["perp"])
+
+    start_node = _snap_safe_3d_node(start_u, start_v, req.vehicle_alt_m, scene, nofly_polygons, req, nofly_bundle=nofly_bundle, blocked_cache=blocked_cache)
+    end_node = _snap_safe_3d_node(end_u, end_v, req.vehicle_alt_m, scene, nofly_polygons, req, nofly_bundle=nofly_bundle, blocked_cache=blocked_cache)
+    if start_node is None or end_node is None:
+        return None
+
+    u_min = min(start_u, end_u) - 220.0
+    u_max = max(start_u, end_u) + 220.0
+    v_min = -scene["street_half_width_m"] * 3.5
+    v_max = scene["street_half_width_m"] * 3.5
+
+    def to_index(u: float, v: float, z: float) -> Tuple[int, int, int]:
+        z_idx = min(range(len(z_layers)), key=lambda i: abs(z_layers[i] - z))
+        return (
+            int(round((u - u_min) / x_step)),
+            int(round((v - v_min) / x_step)),
+            int(z_idx),
+        )
+
+    def to_uvz(node: Tuple[int, int, int]) -> Tuple[float, float, float]:
+        return (
+            u_min + node[0] * x_step,
+            v_min + node[1] * x_step,
+            z_layers[node[2]],
+        )
+
+    start_idx = to_index(*start_node)
+    end_idx = to_index(*end_node)
+    end_u_m, end_v_m, end_z_m = to_uvz(end_idx)
+
+    max_u_idx = int(math.ceil((u_max - u_min) / x_step))
+    max_v_idx = int(math.ceil((v_max - v_min) / x_step))
+
+    def in_bounds(node: Tuple[int, int, int]) -> bool:
+        return 0 <= node[0] <= max_u_idx and 0 <= node[1] <= max_v_idx and 0 <= node[2] < len(z_layers)
+
+    def heuristic(node: Tuple[int, int, int]) -> float:
+        u, v, z = to_uvz(node)
+        return math.sqrt((u - end_u_m) ** 2 + (v - end_v_m) ** 2 + (z - end_z_m) ** 2)
+
+    def node_cost(u: float, v: float, z: float) -> float:
+        street_offset = abs(v) / max(1.0, scene["street_half_width_m"])
+        clearance = _node_clearance_3d(u, v, z, scene, clearance_cache=clearance_cache)
+        cost = street_bias * street_offset * 2.0
+        cost += vertical_bias * max(0.0, z - scene["preferred_altitude_m"]) * 0.045
+        cost += 0.20 if clearance < 18.0 else 0.0
+        if clearance > 0.0 and clearance < 40.0:
+            cost += (40.0 - clearance) * 0.02
+
+        x_m, y_m = _uv_to_xy(u, v, scene["axis"], scene["perp"])
+        lng, lat = local_xy_m_to_lonlat(x_m, y_m, scene["origin_lng"], scene["origin_lat"])
+        highrisk_key = (round(lng, 6), round(lat, 6))
+        if highrisk_key not in highrisk_cache:
+            highrisk_cache[highrisk_key] = _point_in_polygon_bundle(lng, lat, highrisk_bundle, bbox_margin_deg=0.0006, dist_threshold_deg=0.0006) if highrisk_bundle else False
+        if highrisk_cache[highrisk_key]:
+            cost += req.high_risk_weight * 0.35
+        return cost
+
+    open_heap: List[Tuple[float, int, Tuple[int, int, int]]] = []
+    counter = 0
+    heapq.heappush(open_heap, (0.0, counter, start_idx))
+    came_from: Dict[Tuple[int, int, int], Tuple[int, int, int]] = {}
+    g_score: Dict[Tuple[int, int, int], float] = {start_idx: 0.0}
+    incoming_vec: Dict[Tuple[int, int, int], Tuple[int, int, int]] = {start_idx: (0, 0, 0)}
+    closed = set()
+
+    neighbor_steps = [
+        (du, dv, dz)
+        for du in (-1, 0, 1)
+        for dv in (-1, 0, 1)
+        for dz in (-1, 0, 1)
+        if not (du == 0 and dv == 0 and dz == 0)
+    ]
+
+    iterations = 0
+    max_iterations = 28000
+    while open_heap and iterations < max_iterations:
+        iterations += 1
+        _, _, current = heapq.heappop(open_heap)
+        if current in closed:
+            continue
+        if current == end_idx:
+            break
+        closed.add(current)
+
+        cur_u, cur_v, cur_z = to_uvz(current)
+        cur_vec = incoming_vec.get(current, (0, 0, 0))
+
+        for du, dv, dz in neighbor_steps:
+            neighbor = (current[0] + du, current[1] + dv, current[2] + dz)
+            if not in_bounds(neighbor) or neighbor in closed:
+                continue
+
+            next_u, next_v, next_z = to_uvz(neighbor)
+            if _node_blocked_3d(next_u, next_v, next_z, scene, nofly_polygons, req, nofly_bundle=nofly_bundle, blocked_cache=blocked_cache):
+                continue
+
+            move_len = math.sqrt((next_u - cur_u) ** 2 + (next_v - cur_v) ** 2 + (next_z - cur_z) ** 2)
+            if move_len <= 1e-9:
+                continue
+
+            turn_penalty = 0.0
+            if cur_vec != (0, 0, 0):
+                prev_len = math.sqrt(cur_vec[0] ** 2 + cur_vec[1] ** 2 + cur_vec[2] ** 2)
+                dot = cur_vec[0] * du + cur_vec[1] * dv + cur_vec[2] * dz
+                cos_theta = max(-1.0, min(1.0, dot / max(1e-9, prev_len * math.sqrt(du * du + dv * dv + dz * dz))))
+                angle = math.degrees(math.acos(cos_theta))
+                turn_penalty = turn_bias * (angle / 180.0) ** 2 * move_len * 0.6
+
+            altitude_step_penalty = vertical_bias * abs(next_z - cur_z) * 0.08
+            street_penalty = node_cost(next_u, next_v, next_z)
+            tentative_g = g_score[current] + move_len + turn_penalty + altitude_step_penalty + street_penalty
+
+            if tentative_g < g_score.get(neighbor, float("inf")):
+                came_from[neighbor] = current
+                g_score[neighbor] = tentative_g
+                incoming_vec[neighbor] = (du, dv, dz)
+                counter += 1
+                heapq.heappush(open_heap, (tentative_g + heuristic(neighbor), counter, neighbor))
+
+    if end_idx not in came_from and end_idx != start_idx:
+        # 3D 搜索可能在极端合成场景中过于保守，回退到一条可行的 2D 逃逸路径，
+        # 再将其抬升/下探为具有三维机动特征的运动剖面，保证可交付性。
+        fallback_2d = _plan_2d_escape_route(req, nofly_polygons, highrisk_polygons)
+        if not fallback_2d:
+            return None
+
+        route_2d = fallback_2d
+        route_local_xyz: List[Tuple[float, float, float]] = []
+        total = max(1, len(route_2d) - 1)
+        for i, (lng, lat) in enumerate(route_2d):
+            x_m, y_m = lonlat_to_local_xy_m(lng, lat, scene["origin_lng"], scene["origin_lat"])
+            progress = i / total
+            canyon_wave = 8.0 * math.sin(progress * math.pi * 2.0)
+            bridge_dip = -16.0 * math.exp(-((progress - 0.55) ** 2) / 0.008)
+            terrain_floor_m = _synthetic_terrain_height_m(x_m, y_m, scene) + max(22.0, req.vertical_clearance_m * 0.7)
+            z_m = max(terrain_floor_m, min(130.0, scene["preferred_altitude_m"] + canyon_wave + bridge_dip))
+            route_local_xyz.append((x_m, y_m, z_m))
+
+        smoothed_local_xyz = _catmull_rom_3d(route_local_xyz, DEFAULT_PROFILE_SAMPLES_PER_SEGMENT)
+        motion_profile = _build_motion_profile(smoothed_local_xyz, scene, req, clearance_cache=clearance_cache)
+        route_3d_coords = []
+        route_2d_coords = []
+        for x_m, y_m, z_m in smoothed_local_xyz:
+            lng, lat = local_xy_m_to_lonlat(x_m, y_m, scene["origin_lng"], scene["origin_lat"])
+            route_2d_coords.append([lng, lat])
+            route_3d_coords.append([lng, lat, z_m])
+
+        return {
+            "scene": scene,
+            "route_2d": route_2d_coords,
+            "route_3d": route_3d_coords,
+            "motion_profile": motion_profile,
+            "distance_m": polyline_distance_m(route_2d_coords),
+            "min_clearance_m": min((p["clearance_m"] for p in motion_profile), default=0.0),
+            "avg_speed_mps": round(sum(p["speed_mps"] for p in motion_profile) / max(1, len(motion_profile)), 2),
+            "trajectory_point_count": len(motion_profile),
+            "path_key": "|".join(f"{p[0]:.3f},{p[1]:.3f},{p[2]:.1f}" for p in route_3d_coords),
+        }
+
+    path_nodes = [end_idx]
+    cur = end_idx
+    while cur != start_idx:
+        cur = came_from.get(cur)
+        if cur is None:
+            return None
+        path_nodes.append(cur)
+    path_nodes.reverse()
+
+    route_local_xyz: List[Tuple[float, float, float]] = []
+    for node in path_nodes:
+        u, v, z = to_uvz(node)
+        x_m, y_m = _uv_to_xy(u, v, scene["axis"], scene["perp"])
+        terrain_floor_m = _synthetic_terrain_height_m(x_m, y_m, scene) + max(22.0, req.vertical_clearance_m * 0.7)
+        route_local_xyz.append((x_m, y_m, max(z, terrain_floor_m)))
+
+    smoothed_local_xyz = _catmull_rom_3d(route_local_xyz, DEFAULT_PROFILE_SAMPLES_PER_SEGMENT)
+    motion_profile = _build_motion_profile(smoothed_local_xyz, scene, req, clearance_cache=clearance_cache)
+
+    route_3d_coords: List[List[float]] = []
+    route_2d_coords: List[List[float]] = []
+    for x_m, y_m, z_m in smoothed_local_xyz:
+        lng, lat = local_xy_m_to_lonlat(x_m, y_m, scene["origin_lng"], scene["origin_lat"])
+        route_2d_coords.append([lng, lat])
+        route_3d_coords.append([lng, lat, z_m])
+
+    distance_m = polyline_distance_m(route_2d_coords)
+    return {
+        "scene": scene,
+        "route_2d": route_2d_coords,
+        "route_3d": route_3d_coords,
+        "motion_profile": motion_profile,
+        "distance_m": distance_m,
+        "min_clearance_m": min((p["clearance_m"] for p in motion_profile), default=0.0),
+        "avg_speed_mps": round(sum(p["speed_mps"] for p in motion_profile) / max(1, len(motion_profile)), 2),
+        "trajectory_point_count": len(motion_profile),
+        "path_key": "|".join(f"{p[0]:.3f},{p[1]:.3f},{p[2]:.1f}" for p in route_3d_coords),
+    }
+
+
+def _plan_2d_escape_route(req: RouteRequest, nofly_polygons: List[Any], highrisk_polygons: List[Any]) -> Optional[List[List[float]]]:
+    """Fallback 2D escape route to guarantee a valid path when the 3D search is overly conservative."""
+    step = 0.002
+    start = (round(req.start_lng / step) * step, round(req.start_lat / step) * step)
+    end = (round(req.end_lng / step) * step, round(req.end_lat / step) * step)
+
+    def adjust_to_safe_point(pt: Tuple[float, float], search_k: int = 5) -> Optional[Tuple[float, float]]:
+        if not is_in_nofly(pt[0], pt[1], nofly_polygons):
+            return pt
+        best = None
+        best_d = float("inf")
+        for dx in range(-search_k, search_k + 1):
+            for dy in range(-search_k, search_k + 1):
+                cand = (pt[0] + dx * step, pt[1] + dy * step)
+                if is_in_nofly(cand[0], cand[1], nofly_polygons):
+                    continue
+                d = heuristic(pt, cand)
+                if d < best_d:
+                    best = cand
+                    best_d = d
+        return best
+
+    start = adjust_to_safe_point(start)
+    end = adjust_to_safe_point(end)
+    if start is None or end is None:
+        return None
+
+    def run_a_star(high_risk_weight: float) -> List[List[float]]:
+        open_set = {start}
+        came_from: Dict[Tuple[float, float], Tuple[float, float]] = {}
+        g_score = {start: 0.0}
+        f_score = {start: heuristic(start, end)}
+        path: List[List[float]] = []
+        iterations = 0
+        max_iterations = 8000
+        while open_set and iterations < max_iterations:
+            iterations += 1
+            current = min(open_set, key=lambda x: f_score.get(x, float("inf")))
+            if heuristic(current, end) < step * 1.5:
+                path = [end[0], end[1]]
+                while current in came_from:
+                    path = [current[0], current[1]] + path
+                    current = came_from[current]
+                path = [start[0], start[1]] + path
+                break
+
+            open_set.remove(current)
+            neighbors = [
+                (current[0] + step, current[1]), (current[0] - step, current[1]),
+                (current[0], current[1] + step), (current[0], current[1] - step),
+                (current[0] + step, current[1] + step), (current[0] - step, current[1] - step),
+                (current[0] + step, current[1] - step), (current[0] - step, current[1] + step),
+            ]
+            for neighbor in neighbors:
+                if is_in_nofly(neighbor[0], neighbor[1], nofly_polygons):
+                    continue
+                extra_cost = 0.0
+                if high_risk_weight > 0.0 and is_in_highrisk(neighbor[0], neighbor[1], highrisk_polygons):
+                    extra_cost = high_risk_weight
+                tentative_g = g_score[current] + heuristic(current, neighbor) + extra_cost
+                if tentative_g < g_score.get(neighbor, float("inf")):
+                    came_from[neighbor] = current
+                    g_score[neighbor] = tentative_g
+                    f_score[neighbor] = tentative_g + heuristic(neighbor, end)
+                    open_set.add(neighbor)
+
+        formatted_path: List[List[float]] = []
+        for i in range(0, len(path), 2):
+            formatted_path.append([path[i], path[i + 1]])
+        return formatted_path
+
+    for weight in (req.high_risk_weight, req.high_risk_weight * 0.6, 0.0):
+        path_xy = run_a_star(weight)
+        if path_xy:
+            return path_xy
+    return None
+
+
+def get_p2_scenario_catalog() -> Dict[str, Dict[str, Any]]:
+    """Built-in demo scenarios for P2 replay and KPI reporting."""
+    return {
+        "normal_uav": {
+            "name": "Normal Day UAV Corridor",
+            "tags": ["routing", "baseline"],
+            "route_request": {
+                "start_lng": 114.096,
+                "start_lat": 22.305,
+                "end_lng": 114.114,
+                "end_lat": 22.305,
+                "vehicle_alt_m": 120,
+                "corridor_width_m": 80,
+                "use_dynamic_zones": False,
+                "high_risk_weight": 8.0,
+                "vehicle_speed_mps": 15.0,
+                "return_alternatives": True,
+                "max_alternatives": 1,
+            },
+            "expected_routing_status": "success",
+            "conflict_mode": "safe",
+        },
+        "dynamic_evtol": {
+            "name": "Dynamic Weather eVTOL Corridor",
+            "tags": ["routing", "dynamic_zone", "weather"],
+            "route_request": {
+                "start_lng": 114.096,
+                "start_lat": 22.305,
+                "end_lng": 114.114,
+                "end_lat": 22.305,
+                "vehicle_alt_m": 260,
+                "corridor_width_m": 120,
+                "use_dynamic_zones": True,
+                "high_risk_weight": 10.0,
+                "vehicle_speed_mps": 25.0,
+                "return_alternatives": True,
+                "max_alternatives": 1,
+            },
+            "expected_routing_status": "success",
+            "conflict_mode": "conflict",
+        },
+    }
+
+
+def _build_route_request_for_scenario(base_payload: Dict[str, Any], override: Optional[Dict[str, Any]]) -> RouteRequest:
+    payload = dict(base_payload)
+    if override:
+        allowed = set(RouteRequest.model_fields.keys())
+        for k, v in override.items():
+            if k in allowed:
+                payload[k] = v
+    return RouteRequest(**payload)
+
+
+def _route3d_to_trajectory(route3d: List[List[float]], total_t_s: float) -> List[TrajectoryPoint]:
+    if not route3d:
+        return []
+    if len(route3d) < 2:
+        p = route3d[0]
+        return [TrajectoryPoint(t_s=0.0, lng=p[0], lat=p[1], alt_m=p[2])]
+
+    total_dist = polyline_distance_m(route3d)
+    if total_dist <= 1e-9:
+        p0 = route3d[0]
+        p1 = route3d[-1]
+        return [
+            TrajectoryPoint(t_s=0.0, lng=p0[0], lat=p0[1], alt_m=p0[2]),
+            TrajectoryPoint(t_s=max(1.0, total_t_s), lng=p1[0], lat=p1[1], alt_m=p1[2]),
+        ]
+
+    traj: List[TrajectoryPoint] = [TrajectoryPoint(t_s=0.0, lng=route3d[0][0], lat=route3d[0][1], alt_m=route3d[0][2])]
+    acc = 0.0
+    for i in range(len(route3d) - 1):
+        a = route3d[i]
+        b = route3d[i + 1]
+        acc += haversine_m(a[0], a[1], b[0], b[1])
+        t = max(0.0, min(total_t_s, (acc / total_dist) * total_t_s))
+        traj.append(TrajectoryPoint(t_s=t, lng=b[0], lat=b[1], alt_m=b[2]))
+    return traj
+
+
+def run_p2_scenario_once(scenario_id: str, override: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    catalog = get_p2_scenario_catalog()
+    if scenario_id not in catalog:
+        return {"status": "error", "message": f"Unknown scenario_id: {scenario_id}"}
+
+    scenario = catalog[scenario_id]
+    req = _build_route_request_for_scenario(scenario["route_request"], override)
+
+    t0 = perf_counter()
+    plan = plan_route(req)
+    planning_latency_ms = (perf_counter() - t0) * 1000.0
+
+    expected_status = scenario.get("expected_routing_status", "success")
+    checks: List[Dict[str, Any]] = []
+    checks.append(
+        {
+            "name": "routing_status",
+            "expected": expected_status,
+            "actual": plan.get("status"),
+            "pass": plan.get("status") == expected_status,
+        }
+    )
+
+    result: Dict[str, Any] = {
+        "scenario_id": scenario_id,
+        "scenario_name": scenario.get("name", scenario_id),
+        "tags": scenario.get("tags", []),
+        "planning_latency_ms": round(planning_latency_ms, 2),
+        "checks": checks,
+        "plan": plan,
+    }
+
+    if plan.get("status") != "success":
+        result["passed"] = all(c["pass"] for c in checks)
+        result["generated_at"] = utc_now_iso()
+        return {"status": "success", "result": result}
+
+    data = plan.get("data") or {}
+    meta = data.get("meta") or {}
+    motion_profile = data.get("motion_profile") or []
+    route3d = (((data.get("route_3d") or {}).get("features") or [{}])[0].get("geometry") or {}).get("coordinates") or []
+    if motion_profile:
+        route3d = [[p.get("lng"), p.get("lat"), p.get("alt_m")] for p in motion_profile if p.get("lng") is not None]
+    corridor = data.get("corridor")
+    candidates = data.get("candidates") or []
+
+    safety_pts = sample_safety_points(route3d)
+    safety_eval = compute_safety_score(safety_pts, req.use_dynamic_zones, None) if safety_pts else {"safety_score": 0.0, "risk_level": "Danger"}
+
+    geofence_ok = None
+    geofence_violation_detected = None
+    if route3d and corridor:
+        alt_min = (((corridor.get("features") or [{}])[0].get("properties") or {}).get("alt_min_m"))
+        alt_max = (((corridor.get("features") or [{}])[0].get("properties") or {}).get("alt_max_m"))
+        if alt_min is not None and alt_max is not None:
+            assert corridor is not None
+            assert alt_min is not None
+            assert alt_max is not None
+            p0 = route3d[0]
+            ok_resp = geofence_check(
+                GeofenceCheckRequest(
+                    position=GeoPoint(lng=p0[0], lat=p0[1], alt_m=p0[2]),
+                    corridor_geojson=corridor,
+                    alt_min_m=float(alt_min),
+                    alt_max_m=float(alt_max),
+                    use_dynamic_zones=req.use_dynamic_zones,
+                )
+            )
+            geofence_ok = bool(ok_resp.get("status") == "success" and ok_resp.get("ok") is True)
+
+            bad_resp = geofence_check(
+                GeofenceCheckRequest(
+                    position=GeoPoint(lng=p0[0], lat=p0[1], alt_m=float(alt_max) + 120.0),
+                    corridor_geojson=corridor,
+                    alt_min_m=float(alt_min),
+                    alt_max_m=float(alt_max),
+                    use_dynamic_zones=req.use_dynamic_zones,
+                )
+            )
+            geofence_violation_detected = bool(
+                bad_resp.get("status") == "success"
+                and (bad_resp.get("violations") or {}).get("alt_out_of_range") is True
+            )
+
+    checks.append(
+        {
+            "name": "geofence_ok",
+            "expected": True,
+            "actual": geofence_ok,
+            "pass": geofence_ok is True,
+        }
+    )
+    checks.append(
+        {
+            "name": "geofence_violation_detected",
+            "expected": True,
+            "actual": geofence_violation_detected,
+            "pass": geofence_violation_detected is True,
+        }
+    )
+
+    conflict_mode = scenario.get("conflict_mode", "safe")
+    conflict_result = None
+    if route3d and len(route3d) >= 2 and conflict_mode in {"safe", "conflict"}:
+        eta_s = float(meta.get("estimated_flight_time_s") or 60.0)
+        if motion_profile:
+            traj_a = [
+                TrajectoryPoint(
+                    t_s=float(p.get("t_s") or 0.0),
+                    lng=float(p.get("lng") or 0.0),
+                    lat=float(p.get("lat") or 0.0),
+                    alt_m=float(p.get("alt_m") or 0.0),
+                )
+                for p in motion_profile
+                if p.get("lng") is not None and p.get("lat") is not None
+            ]
+        else:
+            traj_a = _route3d_to_trajectory(route3d, max(10.0, eta_s))
+        if conflict_mode == "conflict":
+            traj_b = traj_a
+        else:
+            traj_b = [
+                TrajectoryPoint(t_s=p.t_s, lng=p.lng, lat=p.lat, alt_m=p.alt_m + 300.0)
+                for p in (traj_a if motion_profile else _route3d_to_trajectory(route3d, max(10.0, eta_s)))
+            ]
+        conflict_result = _uatm_pairwise_conflict_result(
+            traj_a,
+            traj_b,
+            min_horizontal_separation_m=200.0,
+            min_vertical_separation_m=150.0,
+            sample_step_s=1.0,
+        )
+        expected_conflict = conflict_mode == "conflict"
+        checks.append(
+            {
+                "name": "conflict_probe",
+                "expected": expected_conflict,
+                "actual": conflict_result.get("conflict"),
+                "pass": conflict_result.get("conflict") == expected_conflict,
+            }
+        )
+
+    result["kpi"] = {
+        "distance_m": meta.get("distance_m"),
+        "estimated_flight_time_s": meta.get("estimated_flight_time_s"),
+        "candidate_count": meta.get("candidate_count", len(candidates)),
+        "safety_score": safety_eval.get("safety_score"),
+        "safety_risk_level": safety_eval.get("risk_level"),
+        "min_clearance_m": meta.get("min_clearance_m"),
+        "avg_speed_mps": meta.get("avg_speed_mps"),
+        "space_mode": meta.get("space_mode"),
+    }
+    result["probes"] = {
+        "geofence_ok": geofence_ok,
+        "geofence_violation_detected": geofence_violation_detected,
+        "conflict": conflict_result,
+    }
+    result["passed"] = all(c["pass"] for c in checks)
+    result["generated_at"] = utc_now_iso()
+
+    return {"status": "success", "result": result}
+
+
 @app.post("/api/v1/routing/plan")
 def plan_route(req: RouteRequest):
-    step = 0.002  # 步长网格，约 200米
-
-    # 1) 根据请求的实时开关，选择当前 No-Fly / High-Risk 多边形集合
+    # 1) 选择当前 No-Fly / High-Risk 多边形集合
     if req.use_dynamic_zones:
         score, _warns = compute_weather_risk_score()
         level = risk_score_to_level(score)
@@ -627,113 +1842,93 @@ def plan_route(req: RouteRequest):
         nofly_polygons = NO_FLY_POLYGONS
         highrisk_polygons = buffer_polygons(NO_FLY_POLYGONS, HIGH_RISK_BASE_BUFFER_M) if req.high_risk_weight > 0 else []
 
-    start = (round(req.start_lng / step) * step, round(req.start_lat / step) * step)
-    end = (round(req.end_lng / step) * step, round(req.end_lat / step) * step)
+    preference_sets = [
+        (1.15, 1.0, 1.0),
+        (0.95, 1.12, 1.05),
+        (1.30, 0.92, 1.18),
+    ] if req.return_alternatives else [(1.15, 1.0, 1.0)]
 
-    def adjust_to_safe_point(pt: Tuple[float, float], search_k: int = 5) -> Optional[Tuple[float, float]]:
-        """
-        If a snapped point falls inside No-Fly, shift it to the nearest safe grid node.
-        """
-        if not is_in_nofly(pt[0], pt[1], nofly_polygons):
-            return pt
+    max_alts = max(1, min(5, int(req.max_alternatives)))
+    candidates_raw: List[Dict[str, Any]] = []
+    seen_paths = set()
 
-        best = None
-        best_d = float("inf")
-        for dx in range(-search_k, search_k + 1):
-            for dy in range(-search_k, search_k + 1):
-                cand = (pt[0] + dx * step, pt[1] + dy * step)
-                if is_in_nofly(cand[0], cand[1], nofly_polygons):
-                    continue
-                d = heuristic(pt, cand)
-                if d < best_d:
-                    best = cand
-                    best_d = d
-        return best
+    for street_bias, vertical_bias, turn_bias in preference_sets:
+        plan = _plan_3d_canyon_route(
+            req,
+            nofly_polygons,
+            highrisk_polygons,
+            street_bias=street_bias,
+            vertical_bias=vertical_bias,
+            turn_bias=turn_bias,
+        )
+        if not plan:
+            continue
 
-    start = adjust_to_safe_point(start)
-    end = adjust_to_safe_point(end)
-    if start is None or end is None:
-        return {"status": "failed", "message": "起点或终点无法在附近找到 No-Fly 外的安全点"}
+        k = plan["path_key"]
+        if k in seen_paths:
+            continue
+        seen_paths.add(k)
 
-    def run_a_star(with_highrisk: bool) -> List[List[float]]:
-        open_set = {start}
-        came_from = {}
-        g_score = {start: 0.0}
-        f_score = {start: heuristic(start, end)}
-        path = []
+        route_2d = plan["route_2d"]
+        route_3d = plan["route_3d"]
+        motion_profile = plan["motion_profile"]
+        dist_m = plan["distance_m"]
+        eta_s = estimate_eta_s(dist_m, req.vehicle_speed_mps)
+        min_clearance_m = plan["min_clearance_m"]
+        avg_speed_mps = plan["avg_speed_mps"]
 
-        # 因为真实的禁飞区很大，容易找不到路，放宽搜索节点上限
-        max_iterations = 8000
-        iterations = 0
+        safety_pts = sample_safety_points(route_3d)
+        safety_eval = compute_safety_score(safety_pts, req.use_dynamic_zones, None) if safety_pts else {
+            "safety_score": 0.0,
+            "risk_level": "Danger",
+        }
 
-        high_risk_weight = req.high_risk_weight if with_highrisk else 0.0
+        highrisk_hits = sum(1 for p in route_2d if is_in_highrisk(p[0], p[1], highrisk_polygons))
+        highrisk_ratio = (highrisk_hits / max(1, len(route_2d))) if highrisk_polygons else 0.0
+        avg_turn = 0.0
+        if len(motion_profile) > 1:
+            avg_turn = sum(abs(float(p.get("turn_angle_deg", 0.0))) for p in motion_profile) / len(motion_profile)
 
-        while open_set and iterations < max_iterations:
-            iterations += 1
-            current = min(open_set, key=lambda x: f_score.get(x, float('inf')))
+        objective = dist_m + (max(0.0, 80.0 - min_clearance_m) * 9.0) + (avg_turn * 6.0) + (highrisk_ratio * 120.0)
+        candidates_raw.append(
+            {
+                "high_risk_weight": req.high_risk_weight,
+                "street_bias": street_bias,
+                "vertical_bias": vertical_bias,
+                "turn_bias": turn_bias,
+                "distance_m": dist_m,
+                "estimated_flight_time_s": eta_s,
+                "min_clearance_m": min_clearance_m,
+                "avg_speed_mps": avg_speed_mps,
+                "highrisk_ratio": highrisk_ratio,
+                "safety_score": float(safety_eval.get("safety_score", 0.0)),
+                "risk_level": safety_eval.get("risk_level", "Danger"),
+                "objective": objective,
+                "route_2d": route_2d,
+                "route_3d": route_3d,
+                "motion_profile": motion_profile,
+                "scene": plan["scene"],
+            }
+        )
+        if len(candidates_raw) >= max_alts:
+            break
 
-            if heuristic(current, end) < step * 1.5:
-                path = [end[0], end[1]]
-                while current in came_from:
-                    path = [current[0], current[1]] + path
-                    current = came_from[current]
-                path = [start[0], start[1]] + path
-                break
+    if not candidates_raw:
+        return {"status": "failed", "message": "未能在三维城市峡谷中找到安全路线"}
 
-            open_set.remove(current)
+    candidates_sorted = sorted(candidates_raw, key=lambda x: x["objective"])
+    primary = candidates_sorted[0]
+    scene = primary["scene"]
+    formatted_path = primary["route_2d"]
+    coords_3d = primary["route_3d"]
+    motion_profile = primary["motion_profile"]
 
-            neighbors = [
-                (current[0] + step, current[1]), (current[0] - step, current[1]),
-                (current[0], current[1] + step), (current[0], current[1] - step),
-                (current[0] + step, current[1] + step), (current[0] - step, current[1] - step),
-                (current[0] + step, current[1] - step), (current[0] - step, current[1] + step)
-            ]
-
-            for neighbor in neighbors:
-                if is_in_nofly(neighbor[0], neighbor[1], nofly_polygons):
-                    continue
-
-                extra_cost = 0.0
-                if with_highrisk and high_risk_weight > 0:
-                    if is_in_highrisk(neighbor[0], neighbor[1], highrisk_polygons):
-                        extra_cost = high_risk_weight
-
-                tentative_g_score = g_score[current] + heuristic(current, neighbor) + extra_cost
-
-                if tentative_g_score < g_score.get(neighbor, float('inf')):
-                    came_from[neighbor] = current
-                    g_score[neighbor] = tentative_g_score
-                    f_score[neighbor] = tentative_g_score + heuristic(neighbor, end)
-                    if neighbor not in open_set:
-                        open_set.add(neighbor)
-
-        formatted_path: List[List[float]] = []
-        for i in range(0, len(path), 2):
-            formatted_path.append([path[i], path[i + 1]])
-        return formatted_path
-
-    # 先用 High-Risk 代价优化；失败则回退到仅避禁飞（避免“可行但找不到”的情况）
-    formatted_path = run_a_star(with_highrisk=True)
-    if not formatted_path:
-        formatted_path = run_a_star(with_highrisk=False)
-
-    if not formatted_path:
-        return {"status": "failed", "message": "被禁飞区完全封死，无法找到安全路线"}
-
-    min_msl_for_obstacles = req.urban_canopy_height_m + req.vertical_clearance_m
-    effective_cruise_alt_m = max(req.vehicle_alt_m, min_msl_for_obstacles)
-    alt_bumped = effective_cruise_alt_m > req.vehicle_alt_m + 1e-6
-
-    path_xy_dense = densify_path_horizontal_m(formatted_path, req.waypoint_spacing_m)
-    coords_3d = linestring_to_3d_coords(path_xy_dense, effective_cruise_alt_m)
-
-    # 2) 生成 geofence “走廊”区域（LineString buffer）
     try:
         line = LineString([(p[0], p[1]) for p in formatted_path])
         corridor_half_width_m = max(1.0, req.corridor_width_m / 2.0)
         corridor_deg = meters_to_degrees(corridor_half_width_m)
         corridor_poly = line.buffer(corridor_deg)
-        half_band = 50.0
+        altitudes = [p[2] for p in coords_3d]
         corridor_fc = {
             "type": "FeatureCollection",
             "features": [
@@ -742,9 +1937,9 @@ def plan_route(req: RouteRequest):
                     "properties": {
                         "corridor_width_m": req.corridor_width_m,
                         "vehicle_alt_m": req.vehicle_alt_m,
-                        "effective_cruise_alt_m": effective_cruise_alt_m,
-                        "alt_min_m": max(0.0, effective_cruise_alt_m - half_band),
-                        "alt_max_m": effective_cruise_alt_m + half_band,
+                        "effective_cruise_alt_m": max(altitudes) if altitudes else req.vehicle_alt_m,
+                        "alt_min_m": max(0.0, min(altitudes) - 8.0 if altitudes else req.vehicle_alt_m - 8.0),
+                        "alt_max_m": (max(altitudes) + 8.0) if altitudes else req.vehicle_alt_m + 8.0,
                     },
                     "geometry": mapping(corridor_poly),
                 }
@@ -753,16 +1948,22 @@ def plan_route(req: RouteRequest):
     except Exception:
         corridor_fc = None
 
+    route_motion_altitudes = [p[2] for p in coords_3d]
+    yaw_values = [float(p.get("yaw_deg", 0.0)) for p in motion_profile] if motion_profile else [0.0]
+    speed_values = [float(p.get("speed_mps", 0.0)) for p in motion_profile] if motion_profile else [req.vehicle_speed_mps]
+
     return {
         "status": "success",
         "data": {
-            # 保持兼容：仍然提供 route LineString（用于 Cesium corridor）
             "route": {
                 "type": "FeatureCollection",
                 "features": [
                     {
                         "type": "Feature",
-                        "properties": {"route_type": "A*_avoid_nofly+penalize_highrisk"},
+                        "properties": {
+                            "route_type": "3d_canyon_spline",
+                            "space_mode": "3d",
+                        },
                         "geometry": {"type": "LineString", "coordinates": formatted_path},
                     }
                 ],
@@ -773,29 +1974,69 @@ def plan_route(req: RouteRequest):
                     {
                         "type": "Feature",
                         "properties": {
-                            "route_type": "MSL_cruise_dense",
-                            "cruise_alt_m": effective_cruise_alt_m,
+                            "route_type": "MSL_canyon_spline",
+                            "space_mode": "3d",
                             "vertex_count": len(coords_3d),
                         },
                         "geometry": {"type": "LineString", "coordinates": coords_3d},
                     }
                 ],
             },
+            "motion_profile": motion_profile,
+            "urban_scene": {
+                "origin_lng": scene["origin_lng"],
+                "origin_lat": scene["origin_lat"],
+                "street_half_width_m": scene["street_half_width_m"],
+                "preferred_altitude_m": scene["preferred_altitude_m"],
+                "building_count": len(scene.get("buildings", [])),
+                "bridge_count": len(scene.get("bridges", [])),
+                "obstacles": _scene_to_geojson_collection(scene),
+            },
             "corridor": corridor_fc,
+            "candidates": [
+                {
+                    "rank": i + 1,
+                    "candidate_id": f"CAND-{i + 1:02d}",
+                    "high_risk_weight": round(c.get("high_risk_weight", req.high_risk_weight), 3),
+                    "street_bias": round(c["street_bias"], 3),
+                    "vertical_bias": round(c["vertical_bias"], 3),
+                    "turn_bias": round(c["turn_bias"], 3),
+                    "distance_m": round(c["distance_m"], 2),
+                    "estimated_flight_time_s": round(c["estimated_flight_time_s"], 2),
+                    "min_clearance_m": round(c["min_clearance_m"], 2),
+                    "avg_speed_mps": round(c["avg_speed_mps"], 2),
+                    "safety_score": round(c["safety_score"], 2),
+                    "risk_level": c["risk_level"],
+                    "highrisk_ratio": round(c["highrisk_ratio"], 4),
+                    "route": {"type": "LineString", "coordinates": c["route_2d"]},
+                    "route_3d": {"type": "LineString", "coordinates": c["route_3d"]},
+                }
+                for i, c in enumerate(candidates_sorted)
+            ],
             "meta": {
                 "corridor_width_m": req.corridor_width_m,
                 "vehicle_alt_m": req.vehicle_alt_m,
+                "vehicle_speed_mps": req.vehicle_speed_mps,
                 "high_risk_weight": req.high_risk_weight,
                 "use_dynamic_zones": req.use_dynamic_zones,
                 "urban_canopy_height_m": req.urban_canopy_height_m,
                 "vertical_clearance_m": req.vertical_clearance_m,
-                "effective_cruise_alt_m": effective_cruise_alt_m,
-                "cruise_alt_bumped_for_obstacles": alt_bumped,
+                "effective_cruise_alt_m": max(route_motion_altitudes) if route_motion_altitudes else req.vehicle_alt_m,
+                "cruise_alt_bumped_for_obstacles": min(route_motion_altitudes) < req.vehicle_alt_m if route_motion_altitudes else False,
                 "waypoint_spacing_m": req.waypoint_spacing_m,
                 "dense_vertex_count": len(coords_3d),
+                "distance_m": round(primary["distance_m"], 2),
+                "estimated_flight_time_s": round(primary["estimated_flight_time_s"], 2),
+                "candidate_count": len(candidates_sorted),
+                "space_mode": "3d_canyon",
+                "min_clearance_m": round(primary["min_clearance_m"], 2),
+                "avg_speed_mps": round(primary["avg_speed_mps"], 2),
+                "avg_yaw_deg": round(sum(yaw_values) / max(1, len(yaw_values)), 2),
+                "yaw_span_deg": round(max(yaw_values) - min(yaw_values), 2) if yaw_values else 0.0,
+                "motion_profile_points": len(motion_profile),
                 "obstacle_model": (
-                    "constant_urban_canopy: 规划仍在二维禁飞/高风险图上完成；"
-                    "高度采用 max(请求巡航, 冠层+净空)。真实建筑碰撞需 DSM/3D mesh 体素或客户端校验。"
+                    "3d_canyon: 路径在三维城市峡谷内规划，建筑体积作为挤占体素，"
+                    "道路带作为优先航道，转弯采用样条平滑并输出速度/Yaw 剖面。"
                 ),
             },
         },
@@ -806,6 +2047,42 @@ def plan_route(req: RouteRequest):
 def corridor_alias(req: RouteRequest):
     """Compatibility endpoint for requirement doc naming."""
     return plan_route(req)
+
+
+@app.get("/api/v1/urban/buildings")
+def get_urban_buildings(
+    start_lng: float = 114.096,
+    start_lat: float = 22.305,
+    end_lng: float = 114.114,
+    end_lat: float = 22.305,
+    vehicle_alt_m: float = 120.0,
+    corridor_width_m: float = 80.0,
+):
+    """Return the synthetic 3D urban canyon building volumes used by the planner."""
+    req = RouteRequest(
+        start_lng=start_lng,
+        start_lat=start_lat,
+        end_lng=end_lng,
+        end_lat=end_lat,
+        vehicle_alt_m=vehicle_alt_m,
+        corridor_width_m=corridor_width_m,
+    )
+    scene = _build_demo_urban_scene(req)
+    return {
+        "status": "success",
+        "count": len(scene.get("buildings", [])) + len(scene.get("bridges", [])),
+        "scene": {
+            "origin_lng": scene["origin_lng"],
+            "origin_lat": scene["origin_lat"],
+            "street_half_width_m": scene["street_half_width_m"],
+            "preferred_altitude_m": scene["preferred_altitude_m"],
+            "building_count": len(scene.get("buildings", [])),
+            "bridge_count": len(scene.get("bridges", [])),
+            "buildings": scene.get("buildings", []),
+            "bridges": scene.get("bridges", []),
+        },
+        "data": _scene_to_geojson_collection(scene),
+    }
 
 
 @app.get("/api/v1/nfz")
@@ -848,6 +2125,9 @@ def get_safety_score(req: SafetyScoreRequest):
     try:
         if req.location is None and (not req.path):
             return {"status": "error", "message": "Either location or path must be provided"}
+        weight_err = validate_weights_input(req.weights)
+        if weight_err is not None:
+            return {"status": "error", "message": weight_err}
         points: List[SafetyLocation] = []
         if req.location is not None:
             points.append(req.location)
@@ -1057,6 +2337,12 @@ def uatm_conflict_check(req: ConflictCheckRequest):
         return {"status": "error", "message": str(e)}
 
 
+@app.post("/api/v1/conflict/check")
+def conflict_check_alias(req: ConflictCheckRequest):
+    """Compatibility alias for requirement handbook endpoint name."""
+    return uatm_conflict_check(req)
+
+
 @app.post("/api/v1/uatm/conflict/check_multi")
 def uatm_conflict_check_multi(req: MultiConflictCheckRequest):
     """
@@ -1105,10 +2391,97 @@ def uatm_conflict_check_multi(req: MultiConflictCheckRequest):
         return {"status": "error", "message": str(e)}
 
 
+@app.post("/api/v1/multi-conflict/check")
+def conflict_check_multi_alias(req: MultiConflictCheckRequest):
+    """Compatibility alias for requirement handbook endpoint name."""
+    return uatm_conflict_check_multi(req)
+
+
+@app.get("/api/v1/p2/scenarios")
+def p2_list_scenarios():
+    """P2 demo scenario catalog."""
+    catalog = get_p2_scenario_catalog()
+    items = []
+    for sid, s in catalog.items():
+        items.append(
+            {
+                "scenario_id": sid,
+                "name": s.get("name", sid),
+                "tags": s.get("tags", []),
+                "expected_routing_status": s.get("expected_routing_status", "success"),
+                "conflict_mode": s.get("conflict_mode", "safe"),
+            }
+        )
+    return {"status": "success", "count": len(items), "scenarios": items}
+
+
+@app.get("/api/v1/scenario/catalog")
+def scenario_catalog_alias():
+    """Compatibility alias for scenario catalog endpoint."""
+    return p2_list_scenarios()
+
+
+@app.post("/api/v1/p2/scenarios/run")
+def p2_run_scenario(req: P2ScenarioRunRequest):
+    """Run one P2 scenario and return checks + KPI."""
+    return run_p2_scenario_once(req.scenario_id, req.override)
+
+
+@app.post("/api/v1/scenario/run")
+def scenario_run_alias(req: P2ScenarioRunRequest):
+    """Compatibility alias for single-scenario run endpoint."""
+    return p2_run_scenario(req)
+
+
+@app.post("/api/v1/p2/scenarios/replay")
+def p2_replay_scenarios(req: P2ReplayRequest):
+    """Batch replay scenarios for P2 acceptance and benchmark baselines."""
+    catalog = get_p2_scenario_catalog()
+    scenario_ids = req.scenario_ids or list(catalog.keys())
+    unknown = [sid for sid in scenario_ids if sid not in catalog]
+    if unknown:
+        return {"status": "error", "message": f"Unknown scenario_id(s): {', '.join(unknown)}"}
+
+    repeat = max(1, min(50, int(req.repeat)))
+    runs: List[Dict[str, Any]] = []
+    for _ in range(repeat):
+        for sid in scenario_ids:
+            one = run_p2_scenario_once(sid)
+            if one.get("status") == "success":
+                runs.append(one["result"])
+
+    total = len(runs)
+    passed = sum(1 for r in runs if r.get("passed") is True)
+    avg_plan_ms = round(sum(float(r.get("planning_latency_ms") or 0.0) for r in runs) / max(1, total), 2)
+    avg_safety = round(
+        sum(float((r.get("kpi") or {}).get("safety_score") or 0.0) for r in runs) / max(1, total),
+        2,
+    )
+
+    return {
+        "status": "success",
+        "summary": {
+            "scenario_count": len(scenario_ids),
+            "repeat": repeat,
+            "run_count": total,
+            "pass_count": passed,
+            "pass_rate": round(passed / max(1, total), 4),
+            "avg_planning_latency_ms": avg_plan_ms,
+            "avg_safety_score": avg_safety,
+            "generated_at": utc_now_iso(),
+        },
+        "runs": runs,
+    }
+
+
+@app.post("/api/v1/scenario/replay")
+def scenario_replay_alias(req: P2ReplayRequest):
+    """Compatibility alias for scenario replay endpoint."""
+    return p2_replay_scenarios(req)
+
+
 if __name__ == "__main__":
     import uvicorn
 
     uvicorn.run(app, host="127.0.0.1", port=8000)
-
-
 

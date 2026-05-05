@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -7,20 +6,57 @@
     <script src="./Cesium/Build/Cesium/Cesium.js"></script>
     <link href="./Cesium/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
     <style>
-        body { margin: 0; padding: 0; overflow: hidden; background-color: #000; font-family: 'Helvetica Neue', Arial, sans-serif; }
+        :root {
+            --ui-bg: rgba(11, 16, 24, 0.88);
+            --ui-border: rgba(90, 155, 255, 0.28);
+            --ui-text: #e8eef9;
+            --ui-muted: #8e9ab3;
+            --ui-blue: #1A73E8;
+            --ui-blue-soft: rgba(26, 115, 232, 0.18);
+            --ui-amber: #ffb300;
+            --ui-green: #00e58a;
+            --ui-danger: #ff4d6d;
+        }
+        body { margin: 0; padding: 0; overflow: hidden; background-color: #07111d; font-family: Inter, Roboto, 'Helvetica Neue', Arial, sans-serif; }
         #cesiumContainer { width: 100vw; height: 100vh; display: block; }
 
         /* 交互面板 UI */
         #ui-panel {
-            position: absolute; top: 20px; left: 20px; z-index: 100;
-            background: rgba(15, 20, 25, 0.90); color: #e0e0e0;
-            padding: 20px; border-radius: 4px; width: 340px;
+            position: absolute; top: 18px; left: 18px; z-index: 100;
+            background: var(--ui-bg); color: var(--ui-text);
+            padding: 18px; border-radius: 14px; width: 380px;
             max-height: calc(100vh - 40px);
             overflow-y: auto;
             overflow-x: hidden;
             box-sizing: border-box;
-            border-left: 4px solid #00ffcc; box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+            border: 1px solid var(--ui-border); box-shadow: 0 18px 50px rgba(0,0,0,0.42);
+            backdrop-filter: blur(16px);
+            transition: transform 0.25s ease;
+        }
+
+        #sidebar-toggle-btn{
+            position: absolute;
+            top: 18px;
+            left: 6px;
+            z-index: 110;
+            width: 28px;
+            height: 28px;
+            padding: 0;
+            border-radius: 8px;
+            border: 1px solid rgba(255,255,255,0.14);
+            background: rgba(6, 10, 18, 0.75);
+            color: #dcebff;
+            cursor: pointer;
             backdrop-filter: blur(10px);
+        }
+
+        #sidebar-toggle-btn:hover{
+            background: rgba(26, 115, 232, 0.22);
+            border-color: rgba(26, 115, 232, 0.55);
+        }
+
+        #ui-panel.ui-panel-collapsed{
+            transform: translateX(-340px);
         }
         #ui-panel::-webkit-scrollbar { width: 8px; }
         #ui-panel::-webkit-scrollbar-thumb { background: #333; border-radius: 4px; }
@@ -33,26 +69,74 @@
             color: #99ccff !important;
         }
         .btn-secondary:hover { background: #66aaff !important; color: #000 !important; }
-        h2 { margin-top: 0; font-size: 1.2rem; border-bottom: 1px solid #333; padding-bottom: 10px; color: #fff;}
-        .section-title { font-size: 0.75rem; color: #888; text-transform: uppercase; margin: 15px 0 5px 0; letter-spacing: 1px;}
+        h2 { margin: 0 0 10px 0; font-size: 1.08rem; color: #fff; letter-spacing: 0.04em; }
+        .subhead { font-size: 0.72rem; color: var(--ui-muted); margin-bottom: 14px; line-height: 1.45; }
+        .section-title { font-size: 0.72rem; color: #9fb1ce; text-transform: uppercase; margin: 15px 0 8px 0; letter-spacing: 1.1px; }
+
+        .workflow-badge {
+            display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 6px 10px;
+            font-size: 0.72rem; letter-spacing: 0.03em; background: rgba(255,255,255,0.05); color: #cfe0ff;
+            border: 1px solid rgba(255,255,255,0.07); margin-bottom: 12px;
+        }
+        .workflow-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ui-blue); box-shadow: 0 0 12px var(--ui-blue); }
+
+        .panel-card {
+            background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06); border-radius: 12px;
+            padding: 12px; margin-bottom: 10px;
+        }
+        .metric-grid {
+            display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+        }
+        .metric {
+            background: rgba(255,255,255,0.04); border-radius: 10px; padding: 8px 10px; min-height: 54px;
+            border: 1px solid rgba(255,255,255,0.06);
+        }
+        .metric .label { display:block; font-size:0.68rem; color: var(--ui-muted); margin-bottom:4px; }
+        .metric .value { font-size:1rem; font-weight:700; color:#fff; line-height:1.2; }
+        .metric .hint { font-size:0.7rem; color: var(--ui-muted); margin-top:2px; }
+
+        .route-preview-wrap { display:flex; gap:10px; align-items:flex-start; }
+        #altitude-chart { width: 100%; height: 124px; display:block; background: linear-gradient(180deg, rgba(26,115,232,0.08), rgba(255,255,255,0.02)); border-radius: 12px; border: 1px solid rgba(255,255,255,0.07); }
+        .route-summary-line { font-size: 0.8rem; color: #dbe7ff; line-height: 1.55; }
+        .route-summary-line strong { color: #fff; }
+        .action-row { display:flex; gap:10px; margin-top:10px; }
 
         /* 天气模块 UI */
         .weather-box { background: rgba(255,255,255,0.05); padding: 10px; border-radius: 4px; border: 1px solid #333; }
         #weather-level { font-weight: bold; font-size: 1.1rem; }
         #weather-desc { font-size: 0.85rem; color: #aaa; margin-top: 5px; }
+        #safety-score-value { cursor: pointer; }
+        #safety-score-details { display: none; margin-top: 8px; font-size: 0.72rem; color: #cbd6ea; line-height: 1.5; }
+        .safety-detail-row { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0; border-bottom: 1px dashed rgba(255,255,255,0.08); }
+        .safety-detail-row:last-child { border-bottom: none; }
+        .safety-detail-formula { margin-top: 6px; color: #92a7d8; font-size: 0.68rem; }
 
         /* 路由表单 UI */
         .input-group { margin-bottom: 10px; }
         .input-group label { display: inline-block; width: 60px; font-size: 0.8rem; color: #aaa;}
         .input-group input { width: 230px; background: #111; border: 1px solid #444; color: #00ffcc; padding: 5px; font-family: monospace;}
+        .select-input {
+            width: 180px; background: #111; border: 1px solid #444; color: #dcebff; padding: 6px 8px;
+            border-radius: 8px; font-size: 0.8rem;
+        }
 
-        .btn { width: 100%; padding: 10px; background: rgba(0, 255, 204, 0.1); border: 1px solid #00ffcc; color: #00ffcc; font-weight: bold; cursor: pointer; transition: 0.3s; margin-top: 10px; letter-spacing: 1px;}
-        .btn:hover { background: #00ffcc; color: #000; }
+        .btn { width: 100%; padding: 10px 12px; background: rgba(26, 115, 232, 0.16); border: 1px solid rgba(26, 115, 232, 0.7); color: #dcebff; font-weight: 700; cursor: pointer; transition: 0.25s; margin-top: 10px; letter-spacing: 0.03em; border-radius: 10px; }
+        .btn:hover { background: var(--ui-blue); color: #fff; }
+        .btn-primary { background: linear-gradient(180deg, rgba(26,115,232,0.95), rgba(26,115,232,0.78)); border-color: rgba(255,255,255,0.12); }
+        .btn-primary:hover { background: #2f86ff; }
 
         #route-status { font-size: 0.8rem; color: #ffaa00; margin-top: 10px; text-align: center; }
+        #route-status strong { color: #fff; }
 
         .toggle-row { display: flex; align-items: center; justify-content: space-between; margin: 12px 0; font-size: 0.85rem; color: #ccc; }
         .toggle-row input[type="checkbox"] { width: 18px; height: 18px; cursor: pointer; accent-color: #00ffcc; }
+
+        .nav-chip-row { display:flex; gap:8px; flex-wrap:wrap; margin-bottom: 10px; }
+        .nav-chip {
+            border-radius: 999px; padding: 5px 10px; font-size: 0.72rem; color:#d6e6ff; background: rgba(255,255,255,0.05);
+            border: 1px solid rgba(255,255,255,0.07);
+        }
+        .nav-chip.active { background: rgba(26,115,232,0.22); border-color: rgba(26,115,232,0.6); color: #fff; }
 
         #building-info {
             position: absolute; top: 20px; right: 20px; z-index: 100; max-width: 320px;
@@ -69,13 +153,62 @@
         }
         #building-info-close:hover { color: #fff; }
 
+        #flight-hud {
+            position: absolute; inset: 0; pointer-events: none; z-index: 90; display: none;
+            color: #f4f8ff; text-shadow: 0 0 8px rgba(0,0,0,0.75);
+        }
+        .hud-strip {
+            position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%);
+            display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)); gap: 10px;
+            width: min(980px, calc(100vw - 40px));
+        }
+        .hud-item {
+            background: rgba(6, 10, 18, 0.62); border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; padding: 10px 12px;
+            backdrop-filter: blur(10px);
+        }
+        .hud-item .k { display:block; font-size: 0.65rem; color: #8fa8d9; letter-spacing: 0.08em; }
+        .hud-item .v { display:block; margin-top: 4px; font-size: 1.05rem; font-weight: 700; color: #fff; }
+        .hud-drone {
+            position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+            width: 140px; height: 140px; display: grid; place-items: center;
+        }
+        .hud-drone-body {
+            position: relative; width: 52px; height: 20px; border-radius: 10px;
+            background: rgba(46, 170, 255, 0.7); box-shadow: 0 0 18px rgba(46, 170, 255, 0.45);
+        }
+        .hud-drone-body::before, .hud-drone-body::after {
+            content: ''; position: absolute; top: 50%; width: 18px; height: 6px; border-radius: 999px;
+            background: rgba(180, 230, 255, 0.9); transform: translateY(-50%);
+        }
+        .hud-drone-body::before { left: -16px; }
+        .hud-drone-body::after { right: -16px; }
+        .hud-rotor {
+            position: absolute; width: 18px; height: 18px; border-radius: 50%;
+            border: 2px solid rgba(120, 210, 255, 0.9); box-shadow: 0 0 10px rgba(46, 170, 255, 0.55);
+            animation: rotorSpin 1.2s linear infinite;
+        }
+        .hud-rotor.r1 { left: -28px; top: -16px; }
+        .hud-rotor.r2 { right: -28px; top: -16px; }
+        .hud-rotor.r3 { left: -28px; bottom: -16px; }
+        .hud-rotor.r4 { right: -28px; bottom: -16px; }
+        @keyframes rotorSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+        #mode-toast {
+            position: absolute; top: 18px; right: 20px; z-index: 100; background: rgba(6, 10, 18, 0.82); color: #dcebff;
+            padding: 10px 14px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.08); font-size: 0.78rem;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.25); backdrop-filter: blur(12px);
+        }
+
         .cesium-viewer-bottom { display: none !important; }
     </style>
 </head>
 <body>
 
+    <button id="sidebar-toggle-btn" type="button" title="收起/展开侧栏">⟨</button>
     <div id="ui-panel">
         <h2>KTT-18 UTM CORE</h2>
+        <div class="subhead">Google/Apple Maps 式先规划后导航界面 · 2D 全局规划态 / 3D 实景导航态</div>
+        <div class="workflow-badge"><span class="workflow-dot"></span><span id="workflow-mode-text">STATIC OVERVIEW</span></div>
 
         <!-- 天气风险模块 -->
         <div class="toggle-row">
@@ -86,6 +219,14 @@
             <span>显示高风险区 / Show high-risk</span>
             <input type="checkbox" id="toggle-highrisk" checked title="切换高风险缓冲层显示">
         </div>
+        <div class="toggle-row">
+            <span>显示电子围栏 / Show fence</span>
+            <input type="checkbox" id="toggle-electronic-fence" checked title="切换路线电子围栏显示">
+        </div>
+         <div class="toggle-row">
+            <span>显示建筑体积 / Show buildings</span>
+            <input type="checkbox" id="toggle-building-volume" title="切换建筑体积显示（默认关闭）">
+        </div>
 
         <div class="section-title">☁️ HKO WEATHER RISK / 天气预警评估</div>
         <div class="weather-box">
@@ -93,17 +234,46 @@
             <div id="weather-desc">等待连接香港天文台...</div>
         </div>
 
+        <div class="section-title">🛰️ AIRSPACE STATUS / 空域总览</div>
+        <div class="weather-box">
+            <div id="airspace-level" style="font-weight:bold;font-size:1rem;color:#66ffcc;">LOADING...</div>
+            <div id="airspace-counts" style="font-size:0.8rem;color:#aaa;margin-top:4px;">--</div>
+            <div id="airspace-updated" style="font-size:0.72rem;color:#777;margin-top:6px;">--</div>
+        </div>
+
         <div class="section-title">🧮 SAFETY SCORE / 安全评分</div>
         <div class="weather-box">
             <div id="safety-score-value" style="font-weight:bold;font-size:1.1rem;color:#66ffcc;">--</div>
             <div id="safety-score-level" style="font-size:0.85rem;color:#aaa;margin-top:4px;">等待路径规划...</div>
             <div id="safety-score-factors" style="font-size:0.75rem;color:#888;margin-top:6px;line-height:1.4;">--</div>
+            <button type="button" class="btn btn-secondary" id="toggle-safety-details" style="margin-top:6px;">查看评分细则 / Details</button>
+            <div id="safety-score-details"></div>
         </div>
 
         <div class="section-title">🚨 ALERTS / 实时告警</div>
         <div class="weather-box">
             <div id="alerts-summary" style="font-size:0.85rem;color:#aaa;">加载中...</div>
             <div id="alerts-list" style="font-size:0.75rem;color:#ddd;margin-top:6px;line-height:1.4;max-height:120px;overflow:auto;">--</div>
+        </div>
+
+        <div class="section-title">🗺️ PLANNING / 2D 全局规划</div>
+        <div class="panel-card">
+            <div class="nav-chip-row">
+                <span class="nav-chip active" id="chip-plan">2D OVERVIEW</span>
+                <span class="nav-chip" id="chip-nav">3D NAVIGATION</span>
+            </div>
+            <div class="route-summary-line" id="route-summary">输入起终点后生成推荐航线与备选航线。</div>
+            <div class="metric-grid" style="margin-top:10px;">
+                <div class="metric"><span class="label">ETA</span><span class="value" id="metric-eta">--</span><span class="hint">预计到达</span></div>
+                <div class="metric"><span class="label">DISTANCE</span><span class="value" id="metric-distance">--</span><span class="hint">总距离</span></div>
+                <div class="metric"><span class="label">ALTITUDE</span><span class="value" id="metric-altitude">--</span><span class="hint">高度曲线</span></div>
+                <div class="metric"><span class="label">BATTERY</span><span class="value" id="metric-battery">--</span><span class="hint">预计电量消耗</span></div>
+            </div>
+            <canvas id="altitude-chart" width="340" height="124" aria-label="高度曲线"></canvas>
+            <div class="action-row">
+                <button class="btn btn-primary" type="button" id="btn-start-navigation" onclick="startNavigation()">START NAVIGATION / 模拟飞行</button>
+                <button class="btn btn-secondary" type="button" onclick="resetToPlanningView()">RESET VIEW / 返回初始界面</button>
+            </div>
         </div>
 
         <!-- 智能路由模块 -->
@@ -124,6 +294,14 @@
         <input type="hidden" id="end-alt-m" value="">
 
         <div class="section-title">🛫 VEHICLE PARAMETERS / 飞行器走廊参数</div>
+        <div class="toggle-row" style="margin-top:6px;">
+            <span>飞行器选择</span>
+            <select id="vehicle-mode" class="select-input" title="选择当前模拟飞行器">
+                <option value="uav" selected>UAV</option>
+                <option value="evtol">eVTOL</option>
+                <option value="both">UAV + eVTOL</option>
+            </select>
+        </div>
         <div class="input-group">
             <label>UAV ALT</label>
             <input type="text" id="uav-alt-m" value="120" placeholder="meters">
@@ -158,26 +336,60 @@
             <input type="text" id="vertical-clearance-m" value="35" title="相对冠层的额外垂直净空">
         </div>
         <div class="input-group">
+            <label>FENCE R</label>
+            <input type="text" id="fence-radius-m" value="25" placeholder="meters" title="电子围栏半径（在建筑体积基础上外扩）">
+        </div>
+        <div class="input-group">
             <label>航点距 m</label>
             <input type="text" id="waypoint-spacing-m" value="40" title="三维航迹加密间距">
         </div>
 
-        <button class="btn" onclick="generateRoute()">GENERATE ROUTE 🚀</button>
-        <button type="button" class="btn btn-secondary" id="btn-play-flight" onclick="playFlightDemo()" title="需先成功规划路径">播放穿梭动画 / Flight demo</button>
+        <button class="btn btn-primary" onclick="generateRoute()">GENERATE ROUTE 🚀</button>
+        <button type="button" class="btn btn-secondary" id="btn-play-flight" onclick="startNavigation()" title="需先成功规划路径">播放穿梭动画 / Flight demo</button>
         <div id="route-status">Waiting for input...</div>
         <div id="conflict-status">UAM CONFLICT: --</div>
+        <div class="section-title">🕒 FLIGHT TIMELINE / 回放时间轴</div>
+        <input id="flight-progress" type="range" min="0" max="100" value="0" style="width:100%;">
+        <div id="flight-progress-label" style="font-size:0.72rem;color:#888;margin-top:4px;">进度 0%</div>
+        <div class="toggle-row" style="margin-top:10px; gap:10px; align-items:flex-start;">
+            <span style="min-width:74px; padding-top:2px;">飞行高度 / Alt</span>
+            <div style="flex:1;">
+                <input id="flight-alt-slider" type="range" min="20" max="500" step="1" value="120" style="width:100%;">
+                <div id="flight-alt-label" style="font-size:0.72rem;color:#8ea0c4;margin-top:4px;">演示高度 120 m</div>
+            </div>
+        </div>
+        <div class="section-title">🧭 CANDIDATE ROUTES / 候选走廊</div>
+        <div id="route-candidates" style="font-size:0.72rem;color:#bbb;line-height:1.45;max-height:130px;overflow:auto;">等待规划...</div>
         <p style="font-size:0.65rem;color:#666;margin-top:12px;line-height:1.4;">
             实景网格：<code style="font-size:0.65rem;">/meshmodel/WGS84/tileset.json</code>（<a href="https://portal.csdi.gov.hk" target="_blank" rel="noopener" style="color:#66ccff;">CSDI / Open3DHK</a> 申请 key）。文档里的 <code>{key}</code> 是占位符。多机冲突：<code style="font-size:0.65rem;">POST /api/v1/uatm/conflict/check_multi</code>
         </p>
     </div>
 
+    <div id="mode-toast">MODE · Static overview</div>
     <div id="credit" style="position:absolute;bottom:6px;left:10px;z-index:99;font-size:11px;color:rgba(220,220,220,0.85);text-shadow:0 0 4px #000;">© Map tiles &amp; 3D data — Lands Department / data.map.gov.hk</div>
 
     <div id="building-info" aria-live="polite">
         <button type="button" id="building-info-close" title="关闭">×</button>
-        <h3>要素信息 / Feature</h3>
+        <h3 id="building-info-title">要素信息 / Feature</h3>
         <div id="building-info-body"></div>
         <div class="src-note">数据来源：香港特别行政区政府开放 3D 空间数据（WGS84）</div>
+    </div>
+
+    <div id="flight-hud">
+        <div class="hud-drone" aria-hidden="true">
+            <div class="hud-drone-body">
+                <span class="hud-rotor r1"></span>
+                <span class="hud-rotor r2"></span>
+                <span class="hud-rotor r3"></span>
+                <span class="hud-rotor r4"></span>
+            </div>
+        </div>
+        <div class="hud-strip">
+            <div class="hud-item"><span class="k">ALT</span><span class="v" id="hud-alt">--</span></div>
+            <div class="hud-item"><span class="k">GND SPD</span><span class="v" id="hud-speed">--</span></div>
+            <div class="hud-item"><span class="k">PROXIMITY</span><span class="v" id="hud-proximity">--</span></div>
+            <div class="hud-item"><span class="k">GIMBAL PITCH</span><span class="v" id="hud-pitch">--</span></div>
+        </div>
     </div>
 
     <div id="cesiumContainer"></div>
@@ -185,9 +397,41 @@
     <script>
 
         Cesium.Ion.defaultAccessToken = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJqdGkiOiJjMjdmNzhjNS1lOTNmLTQ2ZmYtYjg5Yy04MDA1ZDNhMDM4YzkiLCJpZCI6NDA5MzI2LCJpYXQiOjE3NzQ1MDc0NTl9.DJbcAwLv2JLKJpK02SpiqcXNKmZwBLk00BRsXVmV6zA';
+        const API_BASE = (
+            new URLSearchParams(window.location.search).get('apiBase')
+            || localStorage.getItem('utm_api_base')
+            || 'http://127.0.0.1:8000'
+        ).replace(/\/+$/, '');
+
+        function apiUrl(path) {
+            return `${API_BASE}${path.startsWith('/') ? path : `/${path}`}`;
+        }
+
+        async function fetchJson(path, options) {
+            const response = await fetch(apiUrl(path), options);
+            let payload = null;
+            try {
+                payload = await response.json();
+            } catch (_e) {
+                payload = null;
+            }
+            if (!response.ok) {
+                const detail = payload && (payload.message || payload.detail || payload.error);
+                throw new Error(`HTTP ${response.status} ${response.statusText}${detail ? `: ${JSON.stringify(detail)}` : ''}`);
+            }
+            return payload;
+        }
 
         /** 香港岛及周边大致范围：限制地球与相机，减少无关区域瓦片请求（data.map.gov.hk 3D Tiles） */
         const HK_RECT = Cesium.Rectangle.fromDegrees(113.79, 22.11, 114.45, 22.59);
+        const INITIAL_OVERVIEW = {
+            lng: 114.165,
+            lat: 22.285,
+            height: 3800,
+            heading: Cesium.Math.toRadians(-28),
+            pitch: Cesium.Math.toRadians(-40),
+            roll: 0.0
+        };
 
         const viewer = new Cesium.Viewer('cesiumContainer', {
             animation: false, timeline: false, baseLayerPicker: false, geocoder: false,
@@ -208,6 +452,31 @@
             || 'ad5940a63bd344c48b0351ef1c7a905e';
         /** 图一 Open3DHK 文档：实景 photomesh（与 3d.map.gov.hk 一致） */
         const HK_MESH_TILESET = 'https://data.map.gov.hk/api/3d-data/meshmodel/WGS84/tileset.json';
+        let hkTilesLoaded = false;
+        let buildingTileset = null;
+        let urbanObstacleDataSource = null;
+        let urbanObstacleIndex = [];
+        let routeInputs = null;
+        let navigationActive = false;
+        let lastUavSample = null;
+        let navigationRerouteInFlight = false;
+        let navigationRerouteSeq = 0;
+        let navigationPlanAbortController = null;
+        let navigationLastRerouteCheckAtS = -9999;
+        let corridorRingCoords = null; // [ [lng,lat], ... ] (degrees)
+        let corridorAltMinM = 0;
+        let corridorAltMaxM = 0;
+        let electronicFenceEntities = [];
+        let fenceFeatureHighlights = [];
+        let electronicFenceEnabled = true;
+        let buildingVolumeEnabled = false;
+        let navBaseCruiseAltM = 120;
+        let navAltitudeOffsetM = 0;
+        let navVehicleMode = 'uav';
+        let navKeyState = { w: false, s: false, a: false, d: false };
+        let navManualLateralOffsetM = 0; // meters, right positive
+        let navManualAltOffsetM = 0; // meters
+        let navManualLastT = null;
 
         const tilesetLoadOptions = {
             maximumScreenSpaceError: 8,
@@ -226,22 +495,36 @@
                 encodeURIComponent(hkKey);
             const pickOpts = Object.assign({}, tilesetLoadOptions, { maximumScreenSpaceError: 22 });
             const pickHelper = await Cesium.Cesium3DTileset.fromUrl(buildingUrl, pickOpts);
-            pickHelper.style = new Cesium.Cesium3DTileStyle({
-                color: 'color("white", 0.015)',
-                show: 'true'
-            });
+            buildingTileset = pickHelper;
+            updateBuildingTilesetStyle();
+            if (urbanObstacleDataSource) {
+                urbanObstacleDataSource.show = buildingVolumeEnabled && !buildingTileset;
+            }
             viewer.scene.primitives.add(pickHelper);
 
             const meshUrl = `${HK_MESH_TILESET}?key=${encodeURIComponent(hkKey)}`;
             const mesh = await Cesium.Cesium3DTileset.fromUrl(meshUrl, tilesetLoadOptions);
             viewer.scene.primitives.add(mesh);
+            hkTilesLoaded = true;
+        }
+
+        function updateBuildingTilesetStyle() {
+            if (!buildingTileset) return;
+            const alpha = buildingVolumeEnabled ? 0.32 : (electronicFenceEnabled ? 0.10 : 0.02);
+            buildingTileset.style = new Cesium.Cesium3DTileStyle({
+                color: `color("white", ${alpha.toFixed(3)})`,
+                show: 'true'
+            });
         }
 
         loadHongKong3DTiles().catch(function (err) {
             console.error('Hong Kong 3D Tiles load failed:', err);
             document.getElementById('route-status').innerText =
-                '3D 数据加载失败：请检查网络或于 CSDI 申请 API key 后使用 ?hkkey= ';
-            document.getElementById('route-status').style.color = '#ff0033';
+                '3D实景网格加载失败，已切换为后端建筑体量模型（可继续规划/碰撞避障）';
+            document.getElementById('route-status').style.color = '#ffaa00';
+            bootstrapUrbanObstacleFallback().catch(function (e) {
+                console.error('fallback obstacle load failed', e);
+            });
         });
 
         function clampCameraToHK() {
@@ -263,12 +546,8 @@
         viewer.camera.moveEnd.addEventListener(clampCameraToHK);
 
         viewer.camera.flyTo({
-            destination: Cesium.Cartesian3.fromDegrees(114.165, 22.285, 3800),
-            orientation: {
-                heading: Cesium.Math.toRadians(-28),
-                pitch: Cesium.Math.toRadians(-40),
-                roll: 0.0
-            },
+            destination: Cesium.Cartesian3.fromDegrees(INITIAL_OVERVIEW.lng, INITIAL_OVERVIEW.lat, INITIAL_OVERVIEW.height),
+            orientation: INITIAL_OVERVIEW,
             duration: 2
         });
 
@@ -286,8 +565,7 @@
 
         async function loadZonesDynamic() {
             try {
-                const response = await fetch('http://127.0.0.1:8000/api/v1/zones/dynamic');
-                const json = await response.json();
+                const json = await fetchJson('/api/v1/zones/dynamic');
                 if (json.status !== "success") return;
 
                 if (noflyDataSource) viewer.dataSources.remove(noflyDataSource);
@@ -319,6 +597,166 @@
             }
         }
 
+        async function loadWeatherRisk() {
+            const levelEl = document.getElementById('weather-level');
+            const descEl = document.getElementById('weather-desc');
+            try {
+                const json = await fetchJson('/api/v1/weather/risk');
+                if (json.status !== 'success') throw new Error(json.message || 'weather API failed');
+                levelEl.innerText = json.level || 'UNKNOWN';
+                levelEl.style.color = json.color || '#66ffcc';
+                const warns = Array.isArray(json.warnings) ? json.warnings.join(' / ') : '天气正常';
+                descEl.innerText = warns;
+            } catch (e) {
+                levelEl.innerText = 'BACKEND OFFLINE';
+                levelEl.style.color = '#ff4d6d';
+                descEl.innerText = `无法访问 ${apiUrl('/api/v1/weather/risk')}，请先启动后端`;
+            }
+        }
+
+        async function loadAirspaceStatus() {
+            const level = document.getElementById('airspace-level');
+            const counts = document.getElementById('airspace-counts');
+            const updated = document.getElementById('airspace-updated');
+            try {
+                const json = await fetchJson('/api/v1/airspace/status');
+                if (json.status !== 'success') throw new Error(json.message || 'airspace API failed');
+                const summary = json.summary || {};
+                const riskLevel = summary.overall_risk_level || json.level || 'UNKNOWN';
+                level.innerText = riskLevel;
+                level.style.color = (riskLevel.includes('LOW') || riskLevel.includes('OPEN')) ? '#00e58a' : '#ffaa00';
+                const alertCount = Array.isArray(summary.active_warnings) ? summary.active_warnings.length : '--';
+                counts.innerText = `NFZ: ${summary.nfz_count ?? '--'} | HRZ: ${summary.hrz_count ?? '--'} | Alerts: ${alertCount}`;
+                updated.innerText = `updated: ${summary.updated_at || json.updated_at || '--'}`;
+            } catch (_e) {
+                level.innerText = 'BACKEND OFFLINE';
+                level.style.color = '#ff4d6d';
+                counts.innerText = '--';
+                updated.innerText = '--';
+            }
+        }
+
+        async function loadAlerts() {
+            const summary = document.getElementById('alerts-summary');
+            const list = document.getElementById('alerts-list');
+            try {
+                const json = await fetchJson('/api/v1/alerts');
+                if (json.status !== 'success') throw new Error(json.message || 'alerts API failed');
+                const alerts = Array.isArray(json.alerts) ? json.alerts : [];
+                summary.innerText = `共 ${alerts.length} 条告警`;
+                if (!alerts.length) {
+                    list.innerHTML = '<div style="color:#888;">暂无告警</div>';
+                    return;
+                }
+                list.innerHTML = alerts.slice(0, 6).map(a => (
+                    `<div style="margin-bottom:6px;"><strong>[${a.severity || 'INFO'}]</strong> ${a.reason || '-'} </div>`
+                )).join('');
+            } catch (_e) {
+                summary.innerText = '无法连接后端';
+                list.innerHTML = '<div style="color:#ff9966;">请先启动 API 服务</div>';
+            }
+        }
+
+        function getPropValue(entity, key) {
+            if (!entity || !entity.properties) return undefined;
+            const p = entity.properties[key];
+            if (!p) return undefined;
+            try {
+                return typeof p.getValue === 'function' ? p.getValue(Cesium.JulianDate.now()) : p;
+            } catch (_e) {
+                return undefined;
+            }
+        }
+
+        function setInfoPanelHtml(title, html) {
+            const panel = document.getElementById('building-info');
+            const body = document.getElementById('building-info-body');
+            setBuildingTitle(title || '要素信息 / Feature');
+            if (body) body.innerHTML = html;
+            if (panel) panel.style.display = 'block';
+        }
+
+        function hideInfoPanel() {
+            const panel = document.getElementById('building-info');
+            if (panel) panel.style.display = 'none';
+            clearFeatureHighlight();
+        }
+
+        async function renderUrbanObstacles(featureCollection, sourceTag) {
+            if (!featureCollection || featureCollection.type !== 'FeatureCollection') return;
+            if (urbanObstacleDataSource) viewer.dataSources.remove(urbanObstacleDataSource, true);
+
+            // Build a lightweight spatial index for collision prediction during navigation.
+            // Each obstacle becomes a { ring, bbox, z_max_m, z_min_m, kind } record (lng/lat in degrees).
+            urbanObstacleIndex = [];
+            for (const f of (featureCollection.features || [])) {
+                const coords = f && f.geometry && f.geometry.coordinates ? f.geometry.coordinates : null;
+                const ring = coords && coords[0] ? coords[0] : null;
+                if (!Array.isArray(ring) || ring.length < 4) continue;
+                let minLng = Infinity, maxLng = -Infinity, minLat = Infinity, maxLat = -Infinity;
+                for (const p of ring) {
+                    const lng = p[0], lat = p[1];
+                    if (!Number.isFinite(lng) || !Number.isFinite(lat)) continue;
+                    minLng = Math.min(minLng, lng);
+                    maxLng = Math.max(maxLng, lng);
+                    minLat = Math.min(minLat, lat);
+                    maxLat = Math.max(maxLat, lat);
+                }
+                const props = (f.properties || {});
+                const zMin = Number(props.z_min_m || props.zMin || 0);
+                const zMax = Number(props.z_max_m || props.zMax || props.height_m || 45);
+                urbanObstacleIndex.push({
+                    ring,
+                    minLng,
+                    maxLng,
+                    minLat,
+                    maxLat,
+                    z_min_m: zMin,
+                    z_max_m: zMax,
+                    kind: props.kind || 'building',
+                    label: props.label || props.building_id || 'Urban Obstacle',
+                });
+            }
+
+            urbanObstacleDataSource = await Cesium.GeoJsonDataSource.load(featureCollection, { clampToGround: true });
+            urbanObstacleDataSource.name = `urban-obstacles-${sourceTag || 'fallback'}`;
+            viewer.dataSources.add(urbanObstacleDataSource);
+            urbanObstacleDataSource.show = buildingVolumeEnabled && !buildingTileset;
+            for (const entity of urbanObstacleDataSource.entities.values) {
+                if (!entity.polygon) continue;
+                const zMin = Number(getPropValue(entity, 'z_min_m') || 0);
+                const zMax = Number(getPropValue(entity, 'z_max_m') || getPropValue(entity, 'height_m') || 45);
+                const kind = String(getPropValue(entity, 'kind') || 'building');
+                const isBridge = kind.toLowerCase().includes('bridge');
+                entity.polygon.height = zMin;
+                entity.polygon.extrudedHeight = Math.max(zMin + 8, zMax);
+                entity.polygon.material = (isBridge
+                    ? Cesium.Color.fromCssColorString('#ffbb66')
+                    : Cesium.Color.fromCssColorString('#5ea3ff')).withAlpha(0.26);
+                entity.polygon.outline = true;
+                entity.polygon.outlineColor = (isBridge
+                    ? Cesium.Color.fromCssColorString('#ffcc88')
+                    : Cesium.Color.fromCssColorString('#84c2ff')).withAlpha(0.9);
+            }
+        }
+
+        async function bootstrapUrbanObstacleFallback() {
+            const startVal = document.getElementById('start-coords').value.split(',');
+            const endVal = document.getElementById('end-coords').value.split(',');
+            const params = new URLSearchParams({
+                start_lng: String(parseFloat(startVal[0])),
+                start_lat: String(parseFloat(startVal[1])),
+                end_lng: String(parseFloat(endVal[0])),
+                end_lat: String(parseFloat(endVal[1])),
+                vehicle_alt_m: String(parseFloat(document.getElementById('uav-alt-m').value || '120')),
+                corridor_width_m: String(parseFloat(document.getElementById('uav-width-m').value || '80'))
+            });
+            const json = await fetchJson(`/api/v1/urban/buildings?${params.toString()}`);
+            if (json && json.status === 'success' && json.data) {
+                await renderUrbanObstacles(json.data, 'api');
+            }
+        }
+
         document.getElementById('toggle-nofly').addEventListener('change', function () {
             if (noflyDataSource) {
                 noflyDataSource.show = this.checked;
@@ -329,9 +767,57 @@
                 highriskDataSource.show = this.checked;
             }
         });
+        document.getElementById('toggle-electronic-fence').addEventListener('change', function () {
+            electronicFenceEnabled = this.checked;
+            if (!electronicFenceEnabled) {
+                clearElectronicFences();
+                updateBuildingTilesetStyle();
+                return;
+            }
+            if (currentPlanPayload) {
+                generateElectronicFencesFromPlan(currentPlanPayload).catch(function (_e) {});
+            }
+            updateBuildingTilesetStyle();
+        });
+        document.getElementById('toggle-building-volume').addEventListener('change', function () {
+            buildingVolumeEnabled = this.checked;
+            if (urbanObstacleDataSource) {
+                urbanObstacleDataSource.show = buildingVolumeEnabled && !buildingTileset;
+            }
+            updateBuildingTilesetStyle();
+        });
+
+        const safetyDetailBtn = document.getElementById('toggle-safety-details');
+        const safetyScoreValue = document.getElementById('safety-score-value');
+        function toggleSafetyDetails() {
+            const detail = document.getElementById('safety-score-details');
+            if (!detail) return;
+            const isOpen = detail.style.display === 'block';
+            detail.style.display = isOpen ? 'none' : 'block';
+            if (safetyDetailBtn) {
+                safetyDetailBtn.innerText = isOpen ? '查看评分细则 / Details' : '收起评分细则 / Hide';
+            }
+        }
+        if (safetyDetailBtn) safetyDetailBtn.addEventListener('click', toggleSafetyDetails);
+        if (safetyScoreValue) safetyScoreValue.addEventListener('click', toggleSafetyDetails);
+
+        const flightAltSlider = document.getElementById('flight-alt-slider');
+        if (flightAltSlider) {
+            flightAltSlider.addEventListener('input', function () {
+                const target = parseFloat(this.value || '120');
+                syncFlightAltitudeControl(target, navBaseCruiseAltM || getPlannedCruiseAltitudeM());
+            });
+        }
 
         loadZonesDynamic();
+        loadWeatherRisk();
+        loadAirspaceStatus();
+        loadAlerts();
+        bootstrapUrbanObstacleFallback().catch(function (_e) {});
         setInterval(loadZonesDynamic, 30000); // 30s 刷新一次
+        setInterval(loadWeatherRisk, 30000);
+        setInterval(loadAirspaceStatus, 30000);
+        setInterval(loadAlerts, 30000);
 
         // === 工具函数：调用后端 Geofence 与 UATM 冲突检测 ===
 
@@ -348,7 +834,7 @@
                     alt_max_m: altMax,
                     use_dynamic_zones: true
                 };
-                const res = await fetch('http://127.0.0.1:8000/api/v1/geofence/check', {
+                const res = await fetch(apiUrl('/api/v1/geofence/check'), {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(body)
@@ -384,7 +870,7 @@
             };
 
             try {
-                const res = await fetch('http://127.0.0.1:8000/api/v1/uatm/conflict/check', {
+                const res = await fetch(apiUrl('/api/v1/uatm/conflict/check'), {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(body)
@@ -401,7 +887,7 @@
                 const path = pathCoords3.map(function (p) {
                     return { lat: p[1], lon: p[0], alt: p[2] || 120 };
                 });
-                const res = await fetch('http://127.0.0.1:8000/api/v1/safety-score', {
+                const res = await fetch(apiUrl('/api/v1/safety-score'), {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ path: path, use_dynamic_zones: true })
@@ -417,11 +903,13 @@
             const v = document.getElementById('safety-score-value');
             const lvl = document.getElementById('safety-score-level');
             const fac = document.getElementById('safety-score-factors');
+            const detail = document.getElementById('safety-score-details');
             if (!scoreResp || scoreResp.status !== 'success') {
                 v.innerText = '--';
                 lvl.innerText = '评分获取失败';
                 lvl.style.color = '#ff9966';
                 fac.innerText = '--';
+                if (detail) detail.innerHTML = '';
                 return;
             }
 
@@ -442,55 +930,1086 @@
                 `Event: ${(f.event && f.event.score) || '--'}`
             ];
             fac.innerText = txt.join(' | ');
-        }
 
-        async function loadAlerts() {
-            const summaryEl = document.getElementById('alerts-summary');
-            const listEl = document.getElementById('alerts-list');
-            try {
-                const response = await fetch('http://127.0.0.1:8000/api/v1/alerts');
-                const data = await response.json();
-                if (data.status !== 'success') {
-                    summaryEl.innerText = '告警接口返回异常';
-                    listEl.innerText = '--';
-                    return;
-                }
-
-                summaryEl.innerText = `当前告警数: ${data.count}`;
-                if (!data.alerts || data.alerts.length === 0) {
-                    listEl.innerText = '暂无告警';
-                    return;
-                }
-
-                listEl.innerHTML = data.alerts.map(function (a) {
-                    const sevColor = a.severity === 'HIGH' ? '#ff3355' : '#ffcc66';
-                    return `<div style="margin-bottom:6px;"><span style="color:${sevColor};font-weight:bold;">[${a.severity}]</span> ${a.reason}<br><span style="color:#777;">${a.source} · valid until ${a.valid_until}</span></div>`;
+            if (detail) {
+                const order = [
+                    ['weather', 'Weather'],
+                    ['crowd_density', 'Crowd'],
+                    ['regulation_distance', 'RegDist'],
+                    ['maritime', 'Maritime'],
+                    ['event', 'Event']
+                ];
+                let totalRisk = 0;
+                const rows = order.map(function (pair) {
+                    const key = pair[0];
+                    const label = pair[1];
+                    const node = f[key] || {};
+                    const score = Number(node.score);
+                    const weight = Number(node.weight);
+                    const safeScore = Number.isFinite(score) ? score : 0;
+                    const w = Number.isFinite(weight) ? weight : 0;
+                    const risk = Math.max(0, Math.min(100, 100 - safeScore));
+                    totalRisk += w * risk;
+                    return `<div class="safety-detail-row"><span>${label}</span><span>${safeScore.toFixed ? safeScore.toFixed(1) : safeScore} · w=${w.toFixed ? w.toFixed(2) : w}</span></div>`;
                 }).join('');
-            } catch (e) {
-                summaryEl.innerText = '告警获取失败';
-                listEl.innerText = '--';
+                const formula = `Safety = 100 - Σ(w × (100 - score)) ≈ ${Math.max(0, Math.min(100, 100 - totalRisk)).toFixed(1)}`;
+                detail.innerHTML = rows + `<div class="safety-detail-formula">${formula}</div>`;
             }
         }
 
-        // 2. 加载香港天文台天气数据
-        async function loadWeather() {
+        function renderRouteCandidates(candidates) {
+            const el = document.getElementById('route-candidates');
+            if (!Array.isArray(candidates) || candidates.length === 0) {
+                el.innerHTML = '<div style="color:#888;">无候选路径</div>';
+                return;
+            }
+            el.innerHTML = candidates.map(function (c, idx) {
+                const riskColor = c.risk_level === 'Safe' ? '#00ff66' : (c.risk_level === 'Caution' ? '#ffaa00' : '#ff3355');
+                const active = idx === selectedCandidateIndex;
+                return `<div style="margin-bottom:8px;padding:8px;border-radius:10px;border:1px solid ${active ? 'rgba(26,115,232,0.65)' : 'rgba(255,255,255,0.07)'};background:${active ? 'rgba(26,115,232,0.14)' : 'rgba(255,255,255,0.03)'};">
+                    <div style="display:flex;justify-content:space-between;gap:10px;align-items:center;">
+                        <strong>#${c.rank}</strong> <span>${c.candidate_id}</span>
+                        <button type="button" onclick="selectCandidateRoute(${idx})" style="pointer-events:auto;cursor:pointer;background:${active ? '#1A73E8' : 'rgba(255,255,255,0.06)'};color:#fff;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:4px 10px;font-size:11px;">${active ? 'SELECTED' : 'SELECT'}</button>
+                    </div>
+                    <div style="margin-top:5px;color:#cfdaf0;">w=${c.high_risk_weight} | dist=${c.distance_m}m | eta=${c.estimated_flight_time_s}s</div>
+                    <div style="margin-top:2px;color:${riskColor};">${c.risk_level} (${c.safety_score})</div>
+                </div>`;
+            }).join('');
+        }
+
+        function setFlightProgress(progressPct) {
+            const label = document.getElementById('flight-progress-label');
+            if (label) {
+                label.innerText = `进度 ${Math.round(progressPct)}%`;
+            }
+            if (!currentMotionProfile || currentMotionProfile.length < 2) return;
+            const path = currentMotionProfile;
+            const ratio = Math.max(0, Math.min(1, progressPct / 100));
+            const idx = ratio * (path.length - 1);
+            const i0 = Math.floor(idx);
+            const frac = idx - i0;
+            const i1 = Math.min(i0 + 1, path.length - 1);
+            const lng = path[i0].lng + (path[i1].lng - path[i0].lng) * frac;
+            const lat = path[i0].lat + (path[i1].lat - path[i0].lat) * frac;
+            const alt = path[i0].alt + (path[i1].alt - path[i0].alt) * frac;
+            if (uavEntity) {
+                uavEntity.position = Cesium.Cartesian3.fromDegrees(lng, lat, alt);
+            }
+            if (evtolEntity) {
+                evtolEntity.position = Cesium.Cartesian3.fromDegrees(lng, lat, lastEvtolAltDisplay || lastUavAltDisplay);
+            }
+            updateHudForSample(path[i0] || path[0]);
+            viewer.scene.requestRender();
+        }
+
+        function formatDistanceMeters(m) {
+            const v = Number(m || 0);
+            return v >= 1000 ? `${(v / 1000).toFixed(1)} km` : `${Math.round(v)} m`;
+        }
+
+        function formatSeconds(sec) {
+            const v = Math.max(0, Number(sec || 0));
+            if (v >= 3600) return `${Math.floor(v / 3600)} h ${Math.floor((v % 3600) / 60)} m`;
+            if (v >= 60) return `${Math.floor(v / 60)} m ${Math.round(v % 60)} s`;
+            return `${Math.round(v)} s`;
+        }
+
+        function bearingDegrees(lng1, lat1, lng2, lat2) {
+            const y = Math.sin(Cesium.Math.toRadians(lng2 - lng1)) * Math.cos(Cesium.Math.toRadians(lat2));
+            const x = Math.cos(Cesium.Math.toRadians(lat1)) * Math.sin(Cesium.Math.toRadians(lat2)) - Math.sin(Cesium.Math.toRadians(lat1)) * Math.cos(Cesium.Math.toRadians(lat2)) * Math.cos(Cesium.Math.toRadians(lng2 - lng1));
+            return (Cesium.Math.toDegrees(Math.atan2(y, x)) + 360) % 360;
+        }
+
+        function haversineMeters(lng1, lat1, lng2, lat2) {
+            const R = 6371000.0;
+            const dLat = Cesium.Math.toRadians(lat2 - lat1);
+            const dLng = Cesium.Math.toRadians(lng2 - lng1);
+            const a1 = Cesium.Math.toRadians(lat1);
+            const a2 = Cesium.Math.toRadians(lat2);
+            const a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
+                + Math.cos(a1) * Math.cos(a2) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+            return R * c;
+        }
+
+        function lerpAngleRad(a, b, t) {
+            // Lerp angles on a circle (radians), keeping shortest direction.
+            const twoPi = Math.PI * 2;
+            const diff = ((b - a + Math.PI) % twoPi) - Math.PI;
+            return a + diff * t;
+        }
+
+        function lerpAngleDeg(a, b, t) {
+            const diff = ((b - a + 540) % 360) - 180;
+            return a + diff * t;
+        }
+
+        function pointInRing(lng, lat, ring) {
+            // Ray casting algorithm on lon/lat (degrees).
+            // ring: Array<[lng,lat]>
+            if (!Array.isArray(ring) || ring.length < 4) return false;
+            let inside = false;
+            for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+                const xi = ring[i][0], yi = ring[i][1];
+                const xj = ring[j][0], yj = ring[j][1];
+                const intersects = ((yi > lat) !== (yj > lat)) &&
+                    (lng < (xj - xi) * (lat - yi) / (yj - yi + 1e-12) + xi);
+                if (intersects) inside = !inside;
+            }
+            return inside;
+        }
+
+        function distancePointToSegmentDeg(px, py, x1, y1, x2, y2) {
+            const vx = x2 - x1;
+            const vy = y2 - y1;
+            const wx = px - x1;
+            const wy = py - y1;
+            const c1 = vx * wx + vy * wy;
+            if (c1 <= 0) return Math.hypot(px - x1, py - y1);
+            const c2 = vx * vx + vy * vy;
+            if (c2 <= c1) return Math.hypot(px - x2, py - y2);
+            const b = c1 / c2;
+            const bx = x1 + b * vx;
+            const by = y1 + b * vy;
+            return Math.hypot(px - bx, py - by);
+        }
+
+        function isPointNearRing(lng, lat, ring, bufferDeg) {
+            if (pointInRing(lng, lat, ring)) return true;
+            if (!Array.isArray(ring) || ring.length < 2 || bufferDeg <= 0) return false;
+            let minDist = Infinity;
+            for (let i = 1; i < ring.length; i++) {
+                const p0 = ring[i - 1];
+                const p1 = ring[i];
+                if (!p0 || !p1) continue;
+                const d = distancePointToSegmentDeg(lng, lat, p0[0], p0[1], p1[0], p1[1]);
+                if (d < minDist) minDist = d;
+                if (minDist <= bufferDeg) return true;
+            }
+            return false;
+        }
+
+        function getUnsafeRequiredAltMAt(lng, lat, altM) {
+            if (!routeInputs || !Array.isArray(urbanObstacleIndex) || urbanObstacleIndex.length === 0) return null;
+            if (!Number.isFinite(altM)) return null;
+
+            const clearanceM = Number(routeInputs.vertical_clearance_m || 35);
+            for (const o of urbanObstacleIndex) {
+                if (!o) continue;
+                if (lng < o.minLng || lng > o.maxLng || lat < o.minLat || lat > o.maxLat) continue;
+                if (!pointInRing(lng, lat, o.ring)) continue;
+                const required = o.z_max_m + clearanceM + 10.0;
+                if (altM <= required) {
+                    return required;
+                }
+                // If inside but already safe, keep searching for another building.
+            }
+            return null;
+        }
+
+        function routePassesObstacle(routeCoords, obstacle, bufferDeg) {
+            if (!Array.isArray(routeCoords) || routeCoords.length === 0 || !obstacle) return false;
+            const minLng = obstacle.minLng - bufferDeg;
+            const maxLng = obstacle.maxLng + bufferDeg;
+            const minLat = obstacle.minLat - bufferDeg;
+            const maxLat = obstacle.maxLat + bufferDeg;
+            for (const p of routeCoords) {
+                if (!p || p.length < 2) continue;
+                const lng = p[0];
+                const lat = p[1];
+                if (lng < minLng || lng > maxLng || lat < minLat || lat > maxLat) continue;
+                if (isPointNearRing(lng, lat, obstacle.ring, bufferDeg)) return true;
+            }
+            return false;
+        }
+
+        function getTerrainHeightM(lng, lat) {
+            if (!viewer || !viewer.scene) return null;
             try {
-                const response = await fetch('http://127.0.0.1:8000/api/v1/weather/risk');
-                const data = await response.json();
-
-                const levelEl = document.getElementById('weather-level');
-                levelEl.innerText = data.level;
-                levelEl.style.color = data.color;
-
-                document.getElementById('weather-desc').innerText = "当前状况: " + data.warnings.join(" | ");
-            } catch (e) {
-                document.getElementById('weather-desc').innerText = "获取天气数据失败";
+                const carto = Cesium.Cartographic.fromDegrees(lng, lat, 0.0);
+                const terrain = viewer.scene.sampleHeight(carto);
+                return Number.isFinite(terrain) ? terrain : null;
+            } catch (_e) {
+                return null;
             }
         }
-        loadWeather();
-        setInterval(loadWeather, 60000); // 每分钟更新一次天气
-        loadAlerts();
-        setInterval(loadAlerts, 30000);
+
+        function getPlannedCruiseAltitudeM() {
+            const metaAlt = currentPlanPayload && currentPlanPayload.meta ? Number(currentPlanPayload.meta.effective_cruise_alt_m) : NaN;
+            if (Number.isFinite(metaAlt)) return metaAlt;
+            const inputAlt = parseFloat(document.getElementById('uav-alt-m').value || '120');
+            return Number.isFinite(inputAlt) ? inputAlt : 120;
+        }
+
+        function getSelectedVehicleMode() {
+            const sel = document.getElementById('vehicle-mode');
+            const value = sel ? sel.value : 'uav';
+            if (value === 'evtol' || value === 'both') return value;
+            return 'uav';
+        }
+
+        function syncFlightAltitudeControl(targetAltM, baseAltM) {
+            const slider = document.getElementById('flight-alt-slider');
+            const label = document.getElementById('flight-alt-label');
+            const input = document.getElementById('uav-alt-m');
+            const target = Number.isFinite(targetAltM) ? targetAltM : getPlannedCruiseAltitudeM();
+            navBaseCruiseAltM = Number.isFinite(baseAltM) ? baseAltM : getPlannedCruiseAltitudeM();
+            navAltitudeOffsetM = target - navBaseCruiseAltM;
+            if (slider) slider.value = String(Math.round(target));
+            if (label) label.innerText = `演示高度 ${Math.round(target)} m`;
+            if (input) input.value = String(Math.round(target));
+        }
+
+        function getAdjustedNavigationAltitude(sample) {
+            const targetAlt = navBaseCruiseAltM + navAltitudeOffsetM + navManualAltOffsetM;
+            let alt = sample.alt + (targetAlt - navBaseCruiseAltM);
+            const terrain = getTerrainHeightM(sample.lng, sample.lat);
+            const clearanceFloor = Math.max(22.0, Number(routeInputs?.vertical_clearance_m || 35) * 0.7);
+            if (terrain != null) {
+                alt = Math.max(alt, terrain + clearanceFloor);
+            }
+            const requiredAlt = getUnsafeRequiredAltMAt(sample.lng, sample.lat, alt);
+            if (requiredAlt != null) {
+                alt = Math.max(alt, requiredAlt + 6.0);
+            }
+            return alt;
+        }
+
+        function updateCorridorConstraintsFromPlan(planPayload) {
+            corridorRingCoords = null;
+            corridorAltMinM = 0;
+            corridorAltMaxM = 0;
+            if (!planPayload || !planPayload.corridor || !planPayload.corridor.features || planPayload.corridor.features.length === 0) {
+                return false;
+            }
+            const feat = planPayload.corridor.features[0];
+            const props = feat.properties || {};
+            corridorAltMinM = Number(props.alt_min_m || 0);
+            corridorAltMaxM = Number(props.alt_max_m || (corridorAltMinM + 200));
+
+            const geom = feat.geometry || {};
+            if (geom.type === 'Polygon' && Array.isArray(geom.coordinates) && geom.coordinates.length > 0) {
+                corridorRingCoords = geom.coordinates[0];
+            } else if (geom.type === 'MultiPolygon' && Array.isArray(geom.coordinates) && geom.coordinates.length > 0) {
+                corridorRingCoords = geom.coordinates[0][0];
+            }
+            return Array.isArray(corridorRingCoords) && corridorRingCoords.length >= 4;
+        }
+
+        function clearElectronicFences() {
+            if (Array.isArray(electronicFenceEntities) && electronicFenceEntities.length) {
+                for (const e of electronicFenceEntities) {
+                    try {
+                        viewer.entities.remove(e);
+                    } catch (_e) {}
+                }
+            }
+            electronicFenceEntities = [];
+            clearFenceFeatureHighlights();
+        }
+
+        function clearFenceFeatureHighlights() {
+            if (!Array.isArray(fenceFeatureHighlights)) {
+                fenceFeatureHighlights = [];
+                return;
+            }
+            for (const item of fenceFeatureHighlights) {
+                try {
+                    if (item && item.feature) {
+                        item.feature.color = item.color || Cesium.Color.WHITE;
+                    }
+                } catch (_e) {}
+            }
+            fenceFeatureHighlights = [];
+        }
+
+        async function pickBuildingFeatureAt(lng, lat) {
+            if (!buildingTileset || !viewer || !viewer.scene) return null;
+            const origin = Cesium.Cartesian3.fromDegrees(lng, lat, 1600.0);
+            const dir = Cesium.Cartesian3.normalize(
+                Cesium.Cartesian3.negate(origin, new Cesium.Cartesian3()),
+                new Cesium.Cartesian3()
+            );
+            const ray = new Cesium.Ray(origin, dir);
+            try {
+                const pickFn = viewer.scene.pickFromRayMostDetailed || viewer.scene.pickFromRay;
+                const hit = pickFn.call(viewer.scene, ray, [buildingTileset]);
+                const resolved = hit && typeof hit.then === 'function' ? await hit : hit;
+                const obj = resolved && resolved.object ? resolved.object : null;
+                if (obj && obj instanceof Cesium.Cesium3DTileFeature) return obj;
+            } catch (_e) {}
+            return null;
+        }
+
+        async function highlightFenceFeaturesFromRoute(routeCoords) {
+            clearFenceFeatureHighlights();
+            if (!buildingTileset || !Array.isArray(routeCoords) || routeCoords.length === 0) return false;
+            const step = Math.max(1, Math.floor(routeCoords.length / 120));
+            const seen = new Set();
+            let added = 0;
+            for (let i = 0; i < routeCoords.length; i += step) {
+                const p = routeCoords[i];
+                if (!p || p.length < 2) continue;
+                const feature = await pickBuildingFeatureAt(p[0], p[1]);
+                if (!feature) continue;
+                const fid = feature.featureId != null ? String(feature.featureId) : String(feature._batchId || i);
+                if (seen.has(fid)) continue;
+                seen.add(fid);
+                try {
+                    const originalColor = Cesium.Color.clone(feature.color || Cesium.Color.WHITE, new Cesium.Color());
+                    feature.color = Cesium.Color.fromCssColorString('#2de2ff').withAlpha(0.55);
+                    fenceFeatureHighlights.push({ feature, color: originalColor });
+                    added += 1;
+                } catch (_e) {}
+                if (added % 8 === 0) {
+                    await new Promise(function (r) { return setTimeout(r, 0); });
+                }
+            }
+            return added > 0;
+        }
+
+        function inflateRingSimple(ring, bufferDeg) {
+            if (!Array.isArray(ring) || ring.length < 4) return ring;
+            let cLng = 0;
+            let cLat = 0;
+            let n = 0;
+            for (const p of ring) {
+                if (!p || p.length < 2) continue;
+                const lng = p[0], lat = p[1];
+                if (!Number.isFinite(lng) || !Number.isFinite(lat)) continue;
+                cLng += lng;
+                cLat += lat;
+                n += 1;
+            }
+            if (n < 4) return ring;
+            cLng /= n;
+            cLat /= n;
+            return ring.map(function (p) {
+                if (!p || p.length < 2) return p;
+                const lng = p[0], lat = p[1];
+                const dx = lng - cLng;
+                const dy = lat - cLat;
+                const dist = Math.hypot(dx, dy);
+                if (dist < 1e-12) return p;
+                const factor = (dist + bufferDeg) / dist;
+                return [cLng + dx * factor, cLat + dy * factor];
+            });
+        }
+
+        function extractPolygonRingCoords(geojsonFeature) {
+            const geom = (geojsonFeature && geojsonFeature.geometry) ? geojsonFeature.geometry : null;
+            if (!geom) return null;
+            if (geom.type === 'Polygon' && Array.isArray(geom.coordinates) && geom.coordinates.length > 0) {
+                return geom.coordinates[0];
+            }
+            if (geom.type === 'MultiPolygon' && Array.isArray(geom.coordinates) && geom.coordinates.length > 0) {
+                return geom.coordinates[0][0];
+            }
+            return null;
+        }
+
+        async function generateElectronicFencesFromPlan(planPayload) {
+            clearElectronicFences();
+            electronicFenceEnabled = document.getElementById('toggle-electronic-fence') ? document.getElementById('toggle-electronic-fence').checked : true;
+            if (!electronicFenceEnabled) return;
+            if (!planPayload || !planPayload.urban_scene || !planPayload.urban_scene.obstacles) return;
+            const hasObstacleIndex = Array.isArray(urbanObstacleIndex) && urbanObstacleIndex.length > 0;
+
+            const fenceRadiusM = parseFloat(document.getElementById('fence-radius-m')?.value || '25');
+            const clearanceM = Number(routeInputs?.vertical_clearance_m || 35);
+            if (!Number.isFinite(fenceRadiusM) || fenceRadiusM <= 0) return;
+            const bufferDeg = fenceRadiusM / 111320.0;
+
+            const routeCoords = (() => {
+                const route3d = planPayload.route_3d && planPayload.route_3d.features && planPayload.route_3d.features[0]
+                    ? planPayload.route_3d.features[0].geometry.coordinates
+                    : null;
+                if (Array.isArray(route3d) && route3d.length) return route3d;
+                const route2d = planPayload.route && planPayload.route.features && planPayload.route.features[0]
+                    ? planPayload.route.features[0].geometry.coordinates
+                    : null;
+                return Array.isArray(route2d) ? route2d : [];
+            })();
+
+
+            if (!hasObstacleIndex) return;
+
+            // Fallback: build fences for obstacles the route passes through.
+            let added = 0;
+            for (let i = 0; i < urbanObstacleIndex.length; i++) {
+                const o = urbanObstacleIndex[i];
+                if (!o || !o.ring || !Array.isArray(o.ring)) continue;
+                if (!routePassesObstacle(routeCoords, o, bufferDeg)) continue;
+                const inflatedRing = o.ring;
+                const flat = [];
+                for (const p of inflatedRing) {
+                    if (!p || p.length < 2) continue;
+                    flat.push(p[0], p[1]);
+                }
+                if (flat.length < 6) continue; // not enough vertices
+
+                const fenceHeightMin = Number(o.z_min_m || 0);
+                const fenceHeightMax = Number(o.z_max_m || fenceHeightMin + 20);
+                const fenceExtrudedMax = fenceHeightMax + clearanceM;
+
+                const e = viewer.entities.add({
+                    name: `ElectronicFence-${o.label || 'B'}`,
+                    polygon: {
+                        hierarchy: new Cesium.PolygonHierarchy(Cesium.Cartesian3.fromDegreesArray(flat)),
+                        height: fenceHeightMin,
+                        extrudedHeight: fenceExtrudedMax,
+                        material: Cesium.Color.fromCssColorString('#2de2ff').withAlpha(0.14),
+                        outline: true,
+                        outlineColor: Cesium.Color.fromCssColorString('#66f0ff').withAlpha(0.85),
+                        outlineWidth: 1.5,
+                    },
+                });
+                electronicFenceEntities.push(e);
+                added += 1;
+
+                // Yield to keep UI responsive.
+                if (added % 10 === 0) {
+                    await new Promise(function (r) { return setTimeout(r, 0); });
+                }
+            }
+        }
+
+        function estimateBatteryPercent(distanceM, profile, altDeltaM) {
+            const distCost = Math.max(0, distanceM) * 0.022;
+            const climbCost = Math.max(0, altDeltaM) * 0.018;
+            const turnPenalty = profile && profile.length > 2 ? Math.min(18, profile.reduce((acc, p) => acc + Math.max(0, 30 - (p.turnDeg || 0) / 3), 0) / profile.length) : 0;
+            return Math.min(92, Math.max(6, distCost + climbCost + turnPenalty));
+        }
+
+        function clearPlanningEntities() {
+            if (selectedRouteEntity) { viewer.entities.remove(selectedRouteEntity); selectedRouteEntity = null; }
+            for (let i = 0; i < planningRouteEntities.length; i++) viewer.entities.remove(planningRouteEntities[i]);
+            planningRouteEntities = [];
+        }
+
+        function clearNavigationEntities() {
+            if (uavEntity) { viewer.entities.remove(uavEntity); uavEntity = null; }
+            if (evtolEntity) { viewer.entities.remove(evtolEntity); evtolEntity = null; }
+            if (uavCorridorEntity) { viewer.entities.remove(uavCorridorEntity); uavCorridorEntity = null; }
+            if (evtolCorridorEntity) { viewer.entities.remove(evtolCorridorEntity); evtolCorridorEntity = null; }
+            if (navClockListener) { viewer.clock.onTick.removeEventListener(navClockListener); navClockListener = null; }
+            if (navHudTimer) { clearInterval(navHudTimer); navHudTimer = null; }
+            if (uavAnimTimer) { clearInterval(uavAnimTimer); uavAnimTimer = null; }
+            if (evtolAnimTimer) { clearInterval(evtolAnimTimer); evtolAnimTimer = null; }
+        }
+
+        function setWorkflowMode(mode) {
+            navigationMode = mode;
+            const badge = document.getElementById('workflow-mode-text');
+            const toast = document.getElementById('mode-toast');
+            const hud = document.getElementById('flight-hud');
+            const chipPlan = document.getElementById('chip-plan');
+            const chipNav = document.getElementById('chip-nav');
+            if (badge) badge.innerText = mode === 'navigation' ? '3D IMMERSIVE NAVIGATION' : 'STATIC OVERVIEW';
+            if (toast) toast.innerText = mode === 'navigation' ? 'MODE · 3D immersive navigation' : 'MODE · Static overview';
+            if (hud) hud.style.display = mode === 'navigation' ? 'block' : 'none';
+            if (chipPlan && chipNav) {
+                chipPlan.classList.toggle('active', mode !== 'navigation');
+                chipNav.classList.toggle('active', mode === 'navigation');
+            }
+            updateBuildingTilesetStyle();
+        }
+
+        function resetToPlanningView() {
+            setWorkflowMode('planning');
+            navigationActive = false;
+            navigationRerouteInFlight = false;
+            lastUavSample = null;
+            if (navigationPlanAbortController) {
+                try { navigationPlanAbortController.abort(); } catch (_e) {}
+            }
+            clearNavigationEntities();
+            viewer.trackedEntity = undefined;
+            viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+            viewer.clock.shouldAnimate = false;
+            if (navClockListener) { viewer.clock.onTick.removeEventListener(navClockListener); navClockListener = null; }
+            if (navHudTimer) { clearInterval(navHudTimer); navHudTimer = null; }
+            if (uavAnimTimer) { clearInterval(uavAnimTimer); uavAnimTimer = null; }
+            if (evtolAnimTimer) { clearInterval(evtolAnimTimer); evtolAnimTimer = null; }
+            viewer.scene.morphTo3D(0.5);
+            viewer.camera.flyTo({
+                destination: Cesium.Cartesian3.fromDegrees(INITIAL_OVERVIEW.lng, INITIAL_OVERVIEW.lat, INITIAL_OVERVIEW.height),
+                orientation: INITIAL_OVERVIEW,
+                duration: 0.9
+            });
+        }
+
+        function drawAltitudeChart(profile) {
+            const canvas = document.getElementById('altitude-chart');
+            if (!canvas || !canvas.getContext) return;
+            const ctx = canvas.getContext('2d');
+            const w = canvas.width;
+            const h = canvas.height;
+            ctx.clearRect(0, 0, w, h);
+            ctx.fillStyle = 'rgba(255,255,255,0.02)';
+            ctx.fillRect(0, 0, w, h);
+            if (!profile || profile.length < 2) {
+                ctx.fillStyle = '#8ea0c4';
+                ctx.font = '12px Inter, sans-serif';
+                ctx.fillText('No route profile', 16, h / 2);
+                return;
+            }
+            const alts = profile.map(p => p.alt);
+            const minAlt = Math.min.apply(null, alts);
+            const maxAlt = Math.max.apply(null, alts);
+            const pad = 12;
+            const span = Math.max(1, maxAlt - minAlt);
+            ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+            for (let i = 0; i <= 4; i++) {
+                const y = pad + ((h - pad * 2) / 4) * i;
+                ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(w - pad, y); ctx.stroke();
+            }
+            ctx.strokeStyle = '#1A73E8';
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            profile.forEach(function (p, i) {
+                const x = pad + ((w - pad * 2) * i) / (profile.length - 1);
+                const y = h - pad - ((p.alt - minAlt) / span) * (h - pad * 2);
+                if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+            });
+            ctx.stroke();
+            ctx.fillStyle = '#7fb3ff';
+            ctx.fillText(`ALT ${Math.round(minAlt)}~${Math.round(maxAlt)} m`, 14, 16);
+        }
+
+        function updatePlanningSummary(planData, selectedCandidate) {
+            const routeSummary = document.getElementById('route-summary');
+            const etaEl = document.getElementById('metric-eta');
+            const distEl = document.getElementById('metric-distance');
+            const altEl = document.getElementById('metric-altitude');
+            const batEl = document.getElementById('metric-battery');
+            if (!planData || !selectedCandidate) return;
+            const meta = planData.meta || {};
+            const dist = Number(selectedCandidate.distance_m || meta.distance_m || 0);
+            const eta = Number(selectedCandidate.estimated_flight_time_s || meta.estimated_flight_time_s || 0);
+            const profile = currentMotionProfile || [];
+            const minAlt = profile.length ? Math.min.apply(null, profile.map(p => p.alt)) : meta.effective_cruise_alt_m || 0;
+            const maxAlt = profile.length ? Math.max.apply(null, profile.map(p => p.alt)) : meta.effective_cruise_alt_m || 0;
+            const battery = estimateBatteryPercent(dist, profile, maxAlt - minAlt);
+            if (routeSummary) routeSummary.innerHTML = `<strong>推荐航线</strong> · ${selectedCandidate.candidate_id} · ${selectedCandidate.risk_level}<br>沿城市街道与建筑外轮廓穿梭，优先保留峡谷式通行带。`;
+            if (etaEl) etaEl.innerText = formatSeconds(eta);
+            if (distEl) distEl.innerText = formatDistanceMeters(dist);
+            if (altEl) altEl.innerText = `${Math.round(minAlt)}~${Math.round(maxAlt)} m`;
+            if (batEl) batEl.innerText = `${Math.round(battery)}%`;
+            drawAltitudeChart(profile);
+        }
+
+        function normalizeMotionProfileFromPlan(selectedCandidate, route3d, motionProfile, meta) {
+            const coords = route3d && route3d.length ? route3d.map(function (p) { return { lng: p[0], lat: p[1], alt: p[2] || (meta && meta.effective_cruise_alt_m) || 120 }; }) : [];
+            if (coords.length < 2) return [];
+            const baseSpeed = Number(meta && meta.vehicle_speed_mps) || 15;
+            const totalDistance = coords.reduce(function (acc, p, i) { return i === 0 ? acc : acc + haversineMeters(coords[i - 1].lng, coords[i - 1].lat, p.lng, p.lat); }, 0);
+            const profile = [];
+            let acc = 0;
+            let tAcc = 0;
+            let prevSpeed = Math.max(4.0, baseSpeed * 0.55);
+            let yawEma = null;
+            for (let i = 0; i < coords.length; i++) {
+                const prev = coords[Math.max(0, i - 1)];
+                const cur = coords[i];
+                const next = coords[Math.min(coords.length - 1, i + 1)];
+                if (i > 0) {
+                    acc += haversineMeters(prev.lng, prev.lat, cur.lng, cur.lat);
+                }
+                const progress = totalDistance > 0 ? acc / totalDistance : i / (coords.length - 1);
+                const bearingIn = bearingDegrees(prev.lng, prev.lat, cur.lng, cur.lat);
+                const bearingOut = bearingDegrees(cur.lng, cur.lat, next.lng, next.lat);
+                let turn = Math.abs(((bearingOut - bearingIn + 540) % 360) - 180);
+                if (!isFinite(turn)) turn = 0;
+
+                const ramp = 0.40 + 0.60 * smoothstep01(progress < 0.14 ? progress / 0.14 : progress > 0.86 ? (1 - progress) / 0.14 : 1);
+                const turnFactor = 1 - Math.min(0.48, turn / 180 * 0.48);
+                const climbDelta = i > 0 ? Math.abs(cur.alt - prev.alt) : 0;
+                const climbFactor = 1 - Math.min(0.35, climbDelta / 38 * 0.35);
+                const motionPoint = Array.isArray(motionProfile) && motionProfile[i] ? motionProfile[i] : {};
+                const base = motionPoint.speed_mps || baseSpeed;
+                const targetSpeed = Math.max(5.5, Math.min(baseSpeed * 1.2, base * ramp * turnFactor * climbFactor));
+
+                const maxAccel = 2.2; // m/s^2
+                const maxDelta = maxAccel * 0.9;
+                const speed = Math.max(4.0, Math.min(targetSpeed, prevSpeed + maxDelta));
+                const segmentDist = i > 0 ? haversineMeters(prev.lng, prev.lat, cur.lng, cur.lat) : 0;
+                const segmentTime = i > 0 ? (segmentDist / Math.max(1.0, speed)) : 0;
+                tAcc += segmentTime;
+
+                const yawRaw = isFinite(Number(motionPoint.yaw_deg)) ? Number(motionPoint.yaw_deg) : bearingOut;
+                if (yawEma == null) yawEma = yawRaw;
+                yawEma = lerpAngleDeg(yawEma, yawRaw, 0.22);
+
+                profile.push({
+                    lng: cur.lng,
+                    lat: cur.lat,
+                    alt: cur.alt,
+                    t_s: isFinite(Number(motionPoint.t_s)) ? Number(motionPoint.t_s) : tAcc,
+                    speed_mps: speed,
+                    yaw_deg: yawEma,
+                    turnDeg: turn,
+                    progress: progress
+                });
+                prevSpeed = speed;
+            }
+            return profile;
+        }
+
+        function sampleNavProfile(profile, tSeconds) {
+            if (!profile || profile.length === 0) return null;
+            if (tSeconds <= profile[0].t_s) return profile[0];
+            if (tSeconds >= profile[profile.length - 1].t_s) return profile[profile.length - 1];
+            for (let i = 0; i < profile.length - 1; i++) {
+                const a = profile[i], b = profile[i + 1];
+                if (a.t_s <= tSeconds && tSeconds <= b.t_s) {
+                    const span = Math.max(0.001, b.t_s - a.t_s);
+                    const f = (tSeconds - a.t_s) / span;
+                    return {
+                        lng: a.lng + (b.lng - a.lng) * f,
+                        lat: a.lat + (b.lat - a.lat) * f,
+                        alt: a.alt + (b.alt - a.alt) * f,
+                        speed_mps: a.speed_mps + (b.speed_mps - a.speed_mps) * f,
+                        yaw_deg: a.yaw_deg + (b.yaw_deg - a.yaw_deg) * f,
+                        t_s: tSeconds,
+                        progress: a.progress + (b.progress - a.progress) * f
+                    };
+                }
+            }
+            return profile[profile.length - 1];
+        }
+
+        function updateHudForSample(sample) {
+            if (!sample) return;
+            const altEl = document.getElementById('hud-alt');
+            const speedEl = document.getElementById('hud-speed');
+            const proxEl = document.getElementById('hud-proximity');
+            const pitchEl = document.getElementById('hud-pitch');
+            const carto = Cesium.Cartographic.fromDegrees(sample.lng, sample.lat, sample.alt);
+            let ground = null;
+            try { ground = viewer.scene.sampleHeight(carto); } catch (_e) { ground = null; }
+            const prox = ground != null ? Math.max(0, sample.alt - ground) : Math.max(0, sample.alt - 120);
+            const camPitch = Cesium.Math.toDegrees(viewer.camera.pitch || -0.35);
+            if (altEl) altEl.innerText = `${Math.round(sample.alt)} m`;
+            if (speedEl) speedEl.innerText = `${Math.max(0, sample.speed_mps || 0).toFixed(1)} m/s`;
+            if (proxEl) proxEl.innerText = `${Math.round(prox)} m`;
+            if (pitchEl) pitchEl.innerText = `${camPitch.toFixed(1)}°`;
+        }
+
+        function clearPlanningEntities() {
+            if (selectedRouteEntity) { viewer.entities.remove(selectedRouteEntity); selectedRouteEntity = null; }
+            for (let i = 0; i < planningRouteEntities.length; i++) viewer.entities.remove(planningRouteEntities[i]);
+            planningRouteEntities = [];
+        }
+
+        function setWorkflowMode(mode) {
+            navigationMode = mode;
+            const badge = document.getElementById('workflow-mode-text');
+            const toast = document.getElementById('mode-toast');
+            const hud = document.getElementById('flight-hud');
+            const chipPlan = document.getElementById('chip-plan');
+            const chipNav = document.getElementById('chip-nav');
+            if (badge) badge.innerText = mode === 'navigation' ? '3D IMMERSIVE NAVIGATION' : 'STATIC OVERVIEW';
+            if (toast) toast.innerText = mode === 'navigation' ? 'MODE · 3D immersive navigation' : 'MODE · Static overview';
+            if (hud) hud.style.display = mode === 'navigation' ? 'block' : 'none';
+            if (chipPlan && chipNav) {
+                chipPlan.classList.toggle('active', mode !== 'navigation');
+                chipNav.classList.toggle('active', mode === 'navigation');
+            }
+            if (urbanObstacleDataSource) {
+                urbanObstacleDataSource.show = buildingVolumeEnabled;
+            }
+        }
+
+        function resetToPlanningView() {
+            setWorkflowMode('planning');
+            navigationActive = false;
+            navigationRerouteInFlight = false;
+            lastUavSample = null;
+            if (navigationPlanAbortController) {
+                try { navigationPlanAbortController.abort(); } catch (_e) {}
+            }
+            clearNavigationEntities();
+            viewer.trackedEntity = undefined;
+            viewer.clock.shouldAnimate = false;
+            if (navClockListener) { viewer.clock.onTick.removeEventListener(navClockListener); navClockListener = null; }
+            if (navHudTimer) { clearInterval(navHudTimer); navHudTimer = null; }
+            if (uavAnimTimer) { clearInterval(uavAnimTimer); uavAnimTimer = null; }
+            if (evtolAnimTimer) { clearInterval(evtolAnimTimer); evtolAnimTimer = null; }
+            viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+            viewer.scene.morphTo3D(0.5);
+            viewer.camera.flyTo({
+                destination: Cesium.Cartesian3.fromDegrees(INITIAL_OVERVIEW.lng, INITIAL_OVERVIEW.lat, INITIAL_OVERVIEW.height),
+                orientation: INITIAL_OVERVIEW,
+                duration: 0.9
+            });
+        }
+
+        function selectCandidateRoute(index) {
+            if (!currentPlanPayload || !currentCandidates.length || !currentCandidates[index]) return;
+            selectedCandidateIndex = index;
+            const candidate = currentCandidates[index];
+            const coords2d = candidate.route && candidate.route.coordinates ? candidate.route.coordinates : [];
+            const route3d = currentPlanPayload.route_3d && currentPlanPayload.route_3d.features && currentPlanPayload.route_3d.features[0]
+                ? currentPlanPayload.route_3d.features[0].geometry.coordinates
+                : coords2d.map(function (p) { return [p[0], p[1], (currentPlanPayload.meta && currentPlanPayload.meta.effective_cruise_alt_m) || 120]; });
+            currentSelectedPath = route3d;
+            currentMotionProfile = normalizeMotionProfileFromPlan(candidate, route3d, currentPlanPayload.motion_profile || [], currentPlanPayload.meta || {});
+            updatePlanningSummary(currentPlanPayload, candidate);
+            renderRouteCandidates(currentCandidates);
+            if (selectedRouteEntity) { viewer.entities.remove(selectedRouteEntity); selectedRouteEntity = null; }
+            selectedRouteEntity = viewer.entities.add({
+                name: `Selected Route ${candidate.candidate_id}`,
+                polyline: {
+                    positions: Cesium.Cartesian3.fromDegreesArrayHeights(route3d.flatMap(function (p) { return [p[0], p[1], p[2] || (currentPlanPayload.meta && currentPlanPayload.meta.effective_cruise_alt_m) || 120]; })),
+                    width: 6,
+                    clampToGround: false,
+                    material: new Cesium.PolylineGlowMaterialProperty({ glowPower: 0.18, color: Cesium.Color.fromCssColorString('#1A73E8') })
+                }
+            });
+            viewer.scene.requestRender();
+        }
+
+        function renderPlanningScene(planBody) {
+            if (!planBody || planBody.status !== 'success' || !planBody.data) return;
+            currentPlanPayload = planBody.data;
+            currentCandidates = planBody.data.candidates || [];
+            selectedCandidateIndex = 0;
+            clearPlanningEntities();
+            clearNavigationEntities();
+            setWorkflowMode('planning');
+            viewer.trackedEntity = undefined;
+            viewer.clock.shouldAnimate = false;
+            currentCandidates.forEach(function (c, idx) {
+                const coords = c.route && c.route.coordinates ? c.route.coordinates : [];
+                if (!coords.length) return;
+                const alt = (currentPlanPayload.meta && currentPlanPayload.meta.effective_cruise_alt_m) || 120;
+                const positions = Cesium.Cartesian3.fromDegreesArrayHeights(coords.flatMap(function (p) { return [p[0], p[1], alt]; }));
+                const entity = viewer.entities.add({
+                    polyline: {
+                        positions: positions,
+                        width: idx === 0 ? 5 : 2,
+                        material: idx === 0 ? Cesium.Color.fromCssColorString('#1A73E8').withAlpha(0.95) : Cesium.Color.fromCssColorString('#B8C1D1').withAlpha(0.45)
+                    }
+                });
+                planningRouteEntities.push(entity);
+            });
+            renderRouteCandidates(currentCandidates);
+            if (currentCandidates.length > 0) selectCandidateRoute(0);
+        }
+
+        function buildTrajectoryFromSamples(samples, altFallback) {
+            return samples.map(function (s, i) { return { t_s: s.t_s != null ? s.t_s : i, lng: s.lng, lat: s.lat, alt_m: s.alt != null ? s.alt : altFallback }; });
+        }
+
+        async function startNavigation(opts) {
+            const options = opts || {};
+            if (!currentPlanPayload || !currentCandidates.length) {
+                document.getElementById('route-status').innerText = '请先生成路线，再开始导航';
+                document.getElementById('route-status').style.color = '#ffaa00';
+                return;
+            }
+            if (!currentMotionProfile.length) selectCandidateRoute(selectedCandidateIndex);
+            clearNavigationEntities();
+            setWorkflowMode('navigation');
+            navigationActive = true;
+            navigationLastRerouteCheckAtS = -9999;
+            lastUavSample = null;
+            navManualLateralOffsetM = 0;
+            navManualAltOffsetM = 0;
+            navManualLastT = null;
+            navKeyState.w = false;
+            navKeyState.s = false;
+            navKeyState.a = false;
+            navKeyState.d = false;
+            navVehicleMode = getSelectedVehicleMode();
+            const showUav = navVehicleMode === 'uav' || navVehicleMode === 'both';
+            const showEvtol = navVehicleMode === 'evtol' || navVehicleMode === 'both';
+            viewer.scene.morphTo3D(1.1);
+            const route = currentSelectedPath && currentSelectedPath.length ? currentSelectedPath : (currentPlanPayload.route_3d.features[0].geometry.coordinates || []);
+            const start = route[0] || [114.165, 22.285, 200];
+            const second = route[1] || [start[0] + 0.002, start[1] + 0.002, start[2]];
+            const headingDeg = bearingDegrees(start[0], start[1], second[0], second[1]);
+            if (!options.skipCamera) {
+                viewer.camera.flyTo({
+                    destination: Cesium.Cartesian3.fromDegrees(start[0] - 0.0045, start[1] - 0.0045, Math.max(start[2] + 520, 900)),
+                    orientation: { heading: Cesium.Math.toRadians(headingDeg), pitch: Cesium.Math.toRadians(-22), roll: 0.0 },
+                    duration: 1.2
+                });
+            }
+            const altFallback = (currentPlanPayload.meta && currentPlanPayload.meta.effective_cruise_alt_m) || 120;
+            navBaseCruiseAltM = Number.isFinite(altFallback) ? altFallback : getPlannedCruiseAltitudeM();
+            const sliderAlt = parseFloat(document.getElementById('flight-alt-slider')?.value || String(navBaseCruiseAltM));
+            navAltitudeOffsetM = (Number.isFinite(sliderAlt) ? sliderAlt : navBaseCruiseAltM) - navBaseCruiseAltM;
+            const navProfile = currentMotionProfile.length ? currentMotionProfile : normalizeMotionProfileFromPlan(currentCandidates[selectedCandidateIndex], route, [], currentPlanPayload.meta || {});
+            currentMotionProfile = navProfile;
+            drawAltitudeChart(navProfile);
+            const posProp = showUav ? new Cesium.SampledPositionProperty() : null;
+            const evtolProp = showEvtol ? new Cesium.SampledPositionProperty() : null;
+            const startTime = Cesium.JulianDate.now();
+            const stopTime = Cesium.JulianDate.addSeconds(startTime, Math.max(20, navProfile[navProfile.length - 1].t_s || 60), new Cesium.JulianDate());
+            navProfile.forEach(function (s) {
+                const jd = Cesium.JulianDate.addSeconds(startTime, s.t_s, new Cesium.JulianDate());
+                if (posProp) posProp.addSample(jd, Cesium.Cartesian3.fromDegrees(s.lng, s.lat, s.alt));
+                if (evtolProp) evtolProp.addSample(jd, Cesium.Cartesian3.fromDegrees(s.lng, s.lat, parseFloat(document.getElementById('evtol-alt-m').value)));
+            });
+            const sampledOrient = posProp ? new Cesium.VelocityOrientationProperty(posProp) : null;
+            if (showUav && posProp) {
+                uavEntity = viewer.entities.add({
+                    name: 'UAV',
+                    position: posProp,
+                    orientation: sampledOrient,
+                    model: { uri: 'https://assets.cesium.com/43978/Drone.glb', minimumPixelSize: 38, maximumScale: 120 },
+                    label: { text: 'UAV', font: '14pt sans-serif', fillColor: Cesium.Color.WHITE, outlineColor: Cesium.Color.BLACK, outlineWidth: 2, style: Cesium.LabelStyle.FILL_AND_OUTLINE, verticalOrigin: Cesium.VerticalOrigin.BOTTOM, pixelOffset: new Cesium.Cartesian2(0, -18) }
+                });
+            }
+            if (showEvtol && evtolProp) {
+                evtolEntity = viewer.entities.add({
+                    name: 'eVTOL',
+                    position: evtolProp,
+                    point: { pixelSize: 10, color: Cesium.Color.CYAN, outlineColor: Cesium.Color.BLACK, outlineWidth: 2 },
+                    label: { text: 'eVTOL', font: '14pt sans-serif', verticalOrigin: Cesium.VerticalOrigin.BOTTOM, pixelOffset: new Cesium.Cartesian2(0, -15) }
+                });
+            }
+            // Navigation corridor visualization is kept clean (electronic fences already show building envelopes).
+            uavCorridorEntity = null;
+            viewer.trackedEntity = undefined;
+            viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+            viewer.clock.startTime = Cesium.JulianDate.clone(startTime);
+            viewer.clock.stopTime = Cesium.JulianDate.clone(stopTime);
+            viewer.clock.currentTime = Cesium.JulianDate.clone(startTime);
+            viewer.clock.clockRange = Cesium.ClockRange.CLAMPED;
+            viewer.clock.multiplier = 1;
+            viewer.clock.shouldAnimate = true;
+            if (navClockListener) viewer.clock.onTick.removeEventListener(navClockListener);
+            let camHeadingEma = null;
+            navClockListener = function (clock) {
+                const t = Cesium.JulianDate.secondsDifference(clock.currentTime, startTime);
+                const sample = sampleNavProfile(navProfile, t);
+                if (sample) {
+                    lastUavSample = sample;
+                    // Manual WASD steering (A/D lateral, W/S altitude).
+                    const dtSec = navManualLastT == null ? 0 : Math.max(0, t - navManualLastT);
+                    navManualLastT = t;
+                    const prevLateral = navManualLateralOffsetM;
+                    const prevAlt = navManualAltOffsetM;
+                    if (dtSec > 0 && navigationActive) {
+                        const lateralDir = (navKeyState.d ? 1 : 0) - (navKeyState.a ? 1 : 0);
+                        const altDir = (navKeyState.w ? 1 : 0) - (navKeyState.s ? 1 : 0);
+                        const lateralSpeedMps = 10.0;
+                        const altSpeedMps = 6.0;
+                        if (lateralDir !== 0) navManualLateralOffsetM += lateralDir * lateralSpeedMps * dtSec;
+                        if (altDir !== 0) navManualAltOffsetM += altDir * altSpeedMps * dtSec;
+                    }
+
+                    let hudSample = sample;
+                    let candidateSafe = true;
+                    let candidate = {
+                        lng: sample.lng,
+                        lat: sample.lat,
+                        alt: getAdjustedNavigationAltitude(sample),
+                    };
+
+                    // Apply offsets only when corridor bounds are available.
+                    if (corridorRingCoords && (Math.abs(navManualLateralOffsetM) > 0.01 || Math.abs(navManualAltOffsetM) > 0.01)) {
+                        const nextSampleForHeading = sampleNavProfile(navProfile, t + 1.4) || sample;
+                        const headingRad = Cesium.Math.toRadians(
+                            bearingDegrees(sample.lng, sample.lat, nextSampleForHeading.lng, nextSampleForHeading.lat)
+                        );
+                        const rightBearingRad = headingRad + Math.PI / 2;
+                        const latRad = Cesium.Math.toRadians(sample.lat);
+                        const northM = navManualLateralOffsetM * Math.cos(rightBearingRad);
+                        const eastM = navManualLateralOffsetM * Math.sin(rightBearingRad);
+
+                        candidate.lat = sample.lat + (northM / 111320.0);
+                        candidate.lng = sample.lng + (eastM / (111320.0 * Math.cos(latRad)));
+                        candidate.alt = getAdjustedNavigationAltitude({ lng: candidate.lng, lat: candidate.lat, alt: sample.alt });
+
+                        if (!pointInRing(candidate.lng, candidate.lat, corridorRingCoords)) {
+                            candidateSafe = false;
+                        } else if (Number.isFinite(corridorAltMinM) && Number.isFinite(corridorAltMaxM)) {
+                            if (candidate.alt < corridorAltMinM || candidate.alt > corridorAltMaxM) candidateSafe = false;
+                        }
+                    }
+
+                    if (!candidateSafe) {
+                        // Revert offsets to previous safe state.
+                        navManualLateralOffsetM = prevLateral;
+                        navManualAltOffsetM = prevAlt;
+                        candidate = { lng: sample.lng, lat: sample.lat, alt: getAdjustedNavigationAltitude(sample) };
+                        hudSample = candidate;
+                        if (uavEntity) uavEntity.position = Cesium.Cartesian3.fromDegrees(hudSample.lng, hudSample.lat, hudSample.alt);
+                        if (evtolEntity) {
+                            const evtolAltM = parseFloat(document.getElementById('evtol-alt-m').value);
+                            evtolEntity.position = Cesium.Cartesian3.fromDegrees(hudSample.lng, hudSample.lat, evtolAltM);
+                        }
+                    } else {
+                        hudSample = candidate;
+                        if (uavEntity) uavEntity.position = Cesium.Cartesian3.fromDegrees(hudSample.lng, hudSample.lat, hudSample.alt);
+                        if (evtolEntity) {
+                            const evtolAltM = parseFloat(document.getElementById('evtol-alt-m').value);
+                            evtolEntity.position = Cesium.Cartesian3.fromDegrees(hudSample.lng, hudSample.lat, evtolAltM);
+                        }
+                    }
+
+                    updateHudForSample(hudSample);
+                    const pct = Math.max(0, Math.min(100, (sample.progress || 0) * 100));
+                    document.getElementById('flight-progress').value = String(pct);
+                    setFlightProgress(pct);
+                    const nextSample = sampleNavProfile(navProfile, t + 1.4) || sample;
+                    const chaseHeading = Cesium.Math.toRadians(bearingDegrees(hudSample.lng, hudSample.lat, nextSample.lng, nextSample.lat));
+                    if (camHeadingEma == null) camHeadingEma = chaseHeading;
+                    camHeadingEma = lerpAngleRad(camHeadingEma, chaseHeading, 0.14);
+
+                    const desiredPitch = Cesium.Math.toRadians(-18.0);
+                    const desiredRange = Math.max(60.0, Math.min(140.0, (sample.alt || 120) * 0.95));
+                    const target = Cesium.Cartesian3.fromDegrees(hudSample.lng, hudSample.lat, hudSample.alt + 6.0);
+                    viewer.camera.lookAt(target, new Cesium.HeadingPitchRange(camHeadingEma, desiredPitch, desiredRange));
+
+                    // Predictive reroute based on obstacle envelopes.
+                    if (navigationActive && !navigationRerouteInFlight && routeInputs) {
+                        if (t - navigationLastRerouteCheckAtS >= 2.8) {
+                            const futureSample = sampleNavProfile(navProfile, t + 2.6);
+                            if (futureSample) {
+                                const requiredAlt = getUnsafeRequiredAltMAt(futureSample.lng, futureSample.lat, futureSample.alt);
+                                if (requiredAlt && requiredAlt > (futureSample.alt + 8) && requiredAlt <= 250) {
+                                    navigationLastRerouteCheckAtS = t;
+                                    navigationRerouteInFlight = true;
+                                    rerouteNavigation(requiredAlt, { skipCamera: true, suppressChecks: true })
+                                        .catch(function (_e) {})
+                                        .finally(function () {
+                                            navigationRerouteInFlight = false;
+                                        });
+                                }
+                            }
+                            navigationLastRerouteCheckAtS = t;
+                        }
+                    }
+                }
+                if (Cesium.JulianDate.greaterThanOrEquals(clock.currentTime, stopTime)) {
+                    viewer.clock.shouldAnimate = false;
+                    viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+                    navigationActive = false;
+                    navigationRerouteInFlight = false;
+                    document.getElementById('route-status').innerText = '✅ 导航完成';
+                    document.getElementById('route-status').style.color = '#00e58a';
+                }
+            };
+            viewer.clock.onTick.addEventListener(navClockListener);
+            navHudTimer = setInterval(function () {
+                const currentTime = Cesium.JulianDate.secondsDifference(viewer.clock.currentTime, startTime);
+                updateHudForSample(sampleNavProfile(navProfile, currentTime));
+            }, 160);
+            const selected = currentCandidates[selectedCandidateIndex] || currentCandidates[0];
+            document.getElementById('route-status').innerHTML = `<strong>3D 导航启动</strong> · ${selected.candidate_id} · 追踪视角已切换`;
+            document.getElementById('route-status').style.color = '#00e58a';
+            if (!options.suppressChecks) {
+                const safetyResp = await callSafetyScore(route);
+                renderSafetyScore(safetyResp);
+                if (showUav && showEvtol) {
+                    const conflictResp = await callUatmConflict(route, parseFloat(document.getElementById('uav-alt-m').value), parseFloat(document.getElementById('evtol-alt-m').value), parseFloat(document.getElementById('evtol-delay-s').value));
+                    if (conflictResp && conflictResp.status === 'success') {
+                        const tag = conflictResp.conflict ? 'HIGH' : 'LOW';
+                        document.getElementById('conflict-status').innerText = `UAM CONFLICT (${tag}) · min sep ${conflictResp.min_sep_m != null ? conflictResp.min_sep_m.toFixed(0) : 'N/A'} m`;
+                        document.getElementById('conflict-status').style.color = conflictResp.conflict ? '#ff4d6d' : '#00e58a';
+                    }
+                } else {
+                    document.getElementById('conflict-status').innerText = 'UAM CONFLICT: 单机模式（未启用多机冲突检查）';
+                    document.getElementById('conflict-status').style.color = '#8fa8d9';
+                }
+            }
+            const totalDistance = Number(selected.distance_m || currentPlanPayload.meta.distance_m || 0);
+            const totalEta = Number(selected.estimated_flight_time_s || currentPlanPayload.meta.estimated_flight_time_s || 0);
+            document.getElementById('route-summary').innerHTML = `<strong>推荐航线</strong> · ${selected.candidate_id} · ${selected.risk_level}<br>总距离 ${formatDistanceMeters(totalDistance)} · ETA ${formatSeconds(totalEta)} · 进入 3D 城市峡谷穿梭态`;
+        }
+
+        async function rerouteNavigation(newVehicleAltM, opts) {
+            const options = opts || {};
+            if (!routeInputs || !navigationActive || !lastUavSample) return;
+
+            const mySeq = ++navigationRerouteSeq;
+            if (navigationPlanAbortController) {
+                try { navigationPlanAbortController.abort(); } catch (_e) {}
+            }
+            navigationPlanAbortController = new AbortController();
+
+            const statusEl = document.getElementById('route-status');
+            statusEl.innerText = `⟳ 重新规划...（高度 ${Math.round(newVehicleAltM)}m）`;
+            statusEl.style.color = '#ffaa00';
+
+            const startLng = lastUavSample.lng;
+            const startLat = lastUavSample.lat;
+
+            const body = {
+                start_lng: startLng,
+                start_lat: startLat,
+                end_lng: routeInputs.end_lng,
+                end_lat: routeInputs.end_lat,
+                use_dynamic_zones: true,
+                vehicle_alt_m: newVehicleAltM,
+                corridor_width_m: routeInputs.corridor_width_m,
+                high_risk_weight: routeInputs.high_risk_weight,
+                urban_canopy_height_m: routeInputs.urban_canopy_height_m,
+                vertical_clearance_m: routeInputs.vertical_clearance_m,
+                waypoint_spacing_m: routeInputs.waypoint_spacing_m,
+                vehicle_speed_mps: routeInputs.vehicle_speed_mps,
+                return_alternatives: true,
+                max_alternatives: 3,
+            };
+
+            const json = await fetchJson('/api/v1/routing/plan', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+                signal: navigationPlanAbortController.signal
+            });
+
+            if (mySeq !== navigationRerouteSeq) return; // stale
+            if (!json || json.status !== 'success' || !json.data) {
+                statusEl.innerText = `❌ 重新规划失败`;
+                statusEl.style.color = '#ff0033';
+                return;
+            }
+
+            currentPlanPayload = json.data;
+            currentCandidates = json.data.candidates || [];
+            selectedCandidateIndex = 0;
+
+            // Prepare navigation path/profile (avoid waiting for UI interactions).
+            const meta = json.data.meta || {};
+            const raw3d = json.data.route_3d && json.data.route_3d.features && json.data.route_3d.features[0]
+                ? json.data.route_3d.features[0].geometry.coordinates
+                : null;
+            const raw2d = json.data.route && json.data.route.features && json.data.route.features[0]
+                ? json.data.route.features[0].geometry.coordinates
+                : null;
+
+            let coords3 = raw3d;
+            const uavAltEff = meta.effective_cruise_alt_m != null ? meta.effective_cruise_alt_m : newVehicleAltM;
+            if (!coords3 || !coords3.length && raw2d && raw2d.length) {
+                coords3 = raw2d.map(function (p) { return [p[0], p[1], uavAltEff]; });
+            }
+            if (coords3 && coords3.length) {
+                coords3 = buildRunwayProfile(coords3, uavAltEff);
+            }
+            if (!coords3 || coords3.length < 2) {
+                statusEl.innerText = `❌ 重新规划无可用航迹`;
+                statusEl.style.color = '#ff0033';
+                return;
+            }
+
+            currentSelectedPath = coords3;
+            currentMotionProfile = normalizeMotionProfileFromPlan(
+                currentCandidates[0] || {},
+                coords3,
+                Array.isArray(json.data.motion_profile) ? json.data.motion_profile : [],
+                meta
+            );
+            syncFlightAltitudeControl(newVehicleAltM, meta.effective_cruise_alt_m != null ? meta.effective_cruise_alt_m : newVehicleAltM);
+
+            // Restart navigation quickly (skip camera flyTo + suppress checks).
+            await startNavigation({ skipCamera: true, suppressChecks: true });
+        }
 
         // 3. 鼠标右键选点交互
         let clickCount = 0;
@@ -502,11 +2021,67 @@
         let evtolEntity = null;
         let uavCorridorEntity = null;
         let evtolCorridorEntity = null;
+        let selectedRouteEntity = null;
+        let planningRouteEntities = [];
         // Animation timers
         let uavAnimTimer = null;
         let evtolAnimTimer = null;
         let lastFlightPathDisplay = null;
+        let lastUavAltDisplay = 120;
+        let lastEvtolAltDisplay = 350;
         let flightDemoRaf = null;
+        let navigationMode = 'planning';
+        let currentPlanPayload = null;
+        let currentCandidates = [];
+        let selectedCandidateIndex = 0;
+        let currentMotionProfile = [];
+        let currentSelectedPath = [];
+        let navClockListener = null;
+        let navHudTimer = null;
+        const reverseGeocodeCache = new Map();
+        let latestInfoRequestId = 0;
+        let highlightedFeature = null;
+        let highlightedOriginalColor = null;
+
+        function escapeHtml(v) {
+            return String(v)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function setBuildingTitle(text) {
+            const el = document.getElementById('building-info-title');
+            if (el) el.textContent = text || '要素信息 / Feature';
+        }
+
+        function clearFeatureHighlight() {
+            if (!highlightedFeature) return;
+            try {
+                if (highlightedOriginalColor) {
+                    highlightedFeature.color = highlightedOriginalColor;
+                }
+            } catch (_e) {
+                // Ignore non-colorable picks
+            }
+            highlightedFeature = null;
+            highlightedOriginalColor = null;
+        }
+
+        function highlightFeature(feature) {
+            clearFeatureHighlight();
+            if (!feature) return;
+            try {
+                highlightedOriginalColor = Cesium.Color.clone(feature.color, new Cesium.Color());
+                feature.color = Cesium.Color.fromCssColorString('#2de2ff').withAlpha(0.85);
+                highlightedFeature = feature;
+            } catch (_e) {
+                highlightedFeature = null;
+                highlightedOriginalColor = null;
+            }
+        }
 
         function unwrapPickableFeature(obj) {
             if (!Cesium.defined(obj)) return null;
@@ -540,7 +2115,7 @@
             for (let pi = 0; pi < preferOrder.length; pi++) {
                 const k = preferOrder[pi];
                 if (ids.indexOf(k) >= 0) {
-                    html += '<div class="prop-line"><strong>' + k + '</strong>：' + feature.getProperty(k) + '</div>';
+                    html += '<div class="prop-line"><strong>' + escapeHtml(k) + '</strong>：' + escapeHtml(feature.getProperty(k)) + '</div>';
                     shown[k] = true;
                 }
             }
@@ -549,12 +2124,75 @@
                 if (shown[k]) continue;
                 const v = feature.getProperty(k);
                 if (v === undefined || v === null) continue;
-                html += '<div class="prop-line">' + k + '：' + v + '</div>';
+                html += '<div class="prop-line">' + escapeHtml(k) + '：' + escapeHtml(v) + '</div>';
             }
             if (ids.length === 0 && feature.featureId !== undefined) {
-                html += '<div class="prop-line">featureId：' + feature.featureId + '</div>';
+                html += '<div class="prop-line">featureId：' + escapeHtml(feature.featureId) + '</div>';
             }
             return html;
+        }
+
+        function firstFeatureProperty(feature, keys) {
+            const ids = feature && feature.getPropertyIds ? feature.getPropertyIds() : [];
+            for (let i = 0; i < keys.length; i++) {
+                const k = keys[i];
+                if (ids.indexOf(k) < 0) continue;
+                const v = feature.getProperty(k);
+                if (v !== undefined && v !== null && String(v).trim() !== '') return String(v);
+            }
+            return null;
+        }
+
+        function extractBuildingName(feature) {
+            return firstFeatureProperty(feature, [
+                'buildingname', 'BuildingName', 'BLDG_NAME', 'BLDG_NAME_E', 'BLDG_NAME_C',
+                'name', 'Name', 'names', 'ename', 'cname', 'BNAME', 'BNAME_EN', 'BNAME_TC'
+            ]);
+        }
+
+        function extractDistrictName(feature) {
+            return firstFeatureProperty(feature, [
+                'DISTRICT', 'District', 'DISTRICT_EN', 'DISTRICT_TC', 'district', 'area', 'AREA'
+            ]);
+        }
+
+        function extractAddressText(feature) {
+            return firstFeatureProperty(feature, [
+                'ADDRESS', 'Address', 'address', 'FULLADDR', 'FULL_ADDRESS', 'display_name'
+            ]);
+        }
+
+        async function reverseGeocode(lng, lat) {
+            const key = `${lng.toFixed(6)},${lat.toFixed(6)}`;
+            if (reverseGeocodeCache.has(key)) return reverseGeocodeCache.get(key);
+            try {
+                const controller = new AbortController();
+                const tid = setTimeout(function () { controller.abort(); }, 900);
+                const url =
+                    'https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18'
+                    + `&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}`
+                    + '&accept-language=zh-CN,zh,en';
+                const res = await fetch(url, { signal: controller.signal });
+                clearTimeout(tid);
+                if (!res.ok) {
+                    reverseGeocodeCache.set(key, null);
+                    return null;
+                }
+                const j = await res.json();
+                const addr = j.address || {};
+                const name =
+                    j.name || addr.building || addr.attraction || addr.amenity || addr.shop || addr.office || null;
+                const out = {
+                    name: name,
+                    displayName: j.display_name || null,
+                    source: 'OSM Nominatim'
+                };
+                reverseGeocodeCache.set(key, out);
+                return out;
+            } catch (_e) {
+                reverseGeocodeCache.set(key, null);
+                return null;
+            }
         }
 
         function pickSurfaceCartographic(screenPosition, resultCarto) {
@@ -601,179 +2239,127 @@
         }
 
         function playFlightDemo() {
-            if (!lastFlightPathDisplay || lastFlightPathDisplay.length < 2) {
-                document.getElementById('route-status').innerText = '请先点击 GENERATE ROUTE 规划路径，再播放动画';
-                document.getElementById('route-status').style.color = '#ffaa00';
-                return;
-            }
-            if (uavAnimTimer) clearInterval(uavAnimTimer);
-            if (evtolAnimTimer) clearInterval(evtolAnimTimer);
-            uavAnimTimer = null;
-            evtolAnimTimer = null;
-            if (flightDemoRaf) cancelAnimationFrame(flightDemoRaf);
-
-            const path = lastFlightPathDisplay;
-            const durationSec = 72;
-            const evtolAlt = parseFloat(document.getElementById('evtol-alt-m').value);
-            const evtolDelayS = parseFloat(document.getElementById('evtol-delay-s').value);
-            const startTs = performance.now();
-
-            if (uavEntity) viewer.trackedEntity = uavEntity;
-
-            function frame(now) {
-                const t = (now - startTs) / 1000;
-                const u = Math.min(1, t / durationSec);
-                const idx = u * (path.length - 1);
-                const i0 = Math.floor(idx);
-                const f = idx - i0;
-                const i1 = Math.min(i0 + 1, path.length - 1);
-                const lng = path[i0][0] + (path[i1][0] - path[i0][0]) * f;
-                const lat = path[i0][1] + (path[i1][1] - path[i0][1]) * f;
-                const alt = path[i0][2] + (path[i1][2] - path[i0][2]) * f;
-                if (uavEntity) uavEntity.position = Cesium.Cartesian3.fromDegrees(lng, lat, alt);
-                if (evtolEntity) {
-                    const te = t - evtolDelayS;
-                    if (te < 0) {
-                        evtolEntity.position = Cesium.Cartesian3.fromDegrees(path[0][0], path[0][1], evtolAlt);
-                    } else {
-                        const u2 = Math.min(1, te / durationSec);
-                        const idx2 = u2 * (path.length - 1);
-                        const j0 = Math.floor(idx2);
-                        const f2 = idx2 - j0;
-                        const j1 = Math.min(j0 + 1, path.length - 1);
-                        const lng2 = path[j0][0] + (path[j1][0] - path[j0][0]) * f2;
-                        const lat2 = path[j0][1] + (path[j1][1] - path[j0][1]) * f2;
-                        evtolEntity.position = Cesium.Cartesian3.fromDegrees(lng2, lat2, evtolAlt);
-                    }
-                }
-                viewer.scene.requestRender();
-                if (u < 1) {
-                    flightDemoRaf = requestAnimationFrame(frame);
-                } else {
-                    viewer.trackedEntity = undefined;
-                    flightDemoRaf = null;
-                    document.getElementById('route-status').innerText = '穿梭动画播放完毕';
-                    document.getElementById('route-status').style.color = '#00ffcc';
-                }
-            }
-            flightDemoRaf = requestAnimationFrame(frame);
+            startNavigation();
         }
 
-        const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
-
-        document.getElementById('building-info-close').addEventListener('click', function () {
-            document.getElementById('building-info').style.display = 'none';
-        });
-
-        handler.setInputAction(function (click) {
-            const scratchCarto = new Cesium.Cartographic();
-            let cartesian = viewer.scene.pickPosition(click.position);
-            if (!Cesium.defined(cartesian)) {
-                const ray = viewer.camera.getPickRay(click.position);
-                cartesian = viewer.scene.globe.pick(ray, viewer.scene);
-            }
-            let lngStr = '--', latStr = '--';
-            if (Cesium.defined(cartesian)) {
-                Cesium.Cartographic.fromCartesian(cartesian, viewer.scene.globe.ellipsoid, scratchCarto);
-                lngStr = Cesium.Math.toDegrees(scratchCarto.longitude).toFixed(6);
-                latStr = Cesium.Math.toDegrees(scratchCarto.latitude).toFixed(6);
-            }
-            const panel = document.getElementById('building-info');
-            const body = document.getElementById('building-info-body');
-            const feature = findFeatureAtClick(click.position);
-            if (feature) {
-                body.innerHTML = formatFeatureHtml(feature, lngStr, latStr);
-                panel.style.display = 'block';
-                return;
-            }
-            if (!Cesium.defined(cartesian)) {
-                panel.style.display = 'none';
-                return;
-            }
-            body.innerHTML =
-                '<p class="coord">经度 ' + lngStr + '<br>纬度 ' + latStr + '</p>' +
-                '<p class="prop-line">此处无矢量属性表（可能为纯 mesh 三角面）。已加载隐形3dsd/building 辅助拾取，请再点楼体立面或屋面。</p>';
-            panel.style.display = 'block';
-        }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
-
-        handler.setInputAction(function (click) {
-            const scratch = new Cesium.Cartographic();
-            if (!pickSurfaceCartographic(click.position, scratch)) return;
-            const lng = Cesium.Math.toDegrees(scratch.longitude);
-            const lat = Cesium.Math.toDegrees(scratch.latitude);
-            const h = scratch.height;
-            const lng4 = lng.toFixed(5);
-            const lat4 = lat.toFixed(5);
-
-            if (clickCount % 2 === 0) {
-                document.getElementById('start-coords').value = lng4 + ', ' + lat4;
-                document.getElementById('start-alt-m').value = String(Math.round(h * 10) / 10);
-                if (startEntity) viewer.entities.remove(startEntity);
-                startEntity = viewer.entities.add({
-                    position: Cesium.Cartesian3.fromRadians(scratch.longitude, scratch.latitude, h + 4),
-                    point: { pixelSize: 15, color: Cesium.Color.YELLOW, outlineColor: Cesium.Color.BLACK, outlineWidth: 2 },
-                    label: { text: 'START', font: '14pt sans-serif', verticalOrigin: Cesium.VerticalOrigin.BOTTOM, pixelOffset: new Cesium.Cartesian2(0, -15) }
-                });
-            } else {
-                document.getElementById('end-coords').value = lng4 + ', ' + lat4;
-                document.getElementById('end-alt-m').value = String(Math.round(h * 10) / 10);
-                if (endEntity) viewer.entities.remove(endEntity);
-                endEntity = viewer.entities.add({
-                    position: Cesium.Cartesian3.fromRadians(scratch.longitude, scratch.latitude, h + 4),
-                    point: { pixelSize: 15, color: Cesium.Color.LIME, outlineColor: Cesium.Color.BLACK, outlineWidth: 2 },
-                    label: { text: 'END', font: '14pt sans-serif', verticalOrigin: Cesium.VerticalOrigin.BOTTOM, pixelOffset: new Cesium.Cartesian2(0, -15) }
-                });
-            }
-            clickCount++;
-        }, Cesium.ScreenSpaceEventType.RIGHT_CLICK);
-
-        // 4. 调用后端 A* 算法生成避障路径
         async function generateRoute() {
             const startVal = document.getElementById('start-coords').value.split(',');
             const endVal = document.getElementById('end-coords').value.split(',');
 
-            const reqData = {
-                start_lng: parseFloat(startVal[0]), start_lat: parseFloat(startVal[1]),
-                end_lng: parseFloat(endVal[0]), end_lat: parseFloat(endVal[1]),
-                use_dynamic_zones: true,
-                vehicle_alt_m: parseFloat(document.getElementById('uav-alt-m').value),
-                corridor_width_m: parseFloat(document.getElementById('uav-width-m').value),
-                high_risk_weight: 8.0,
-                urban_canopy_height_m: parseFloat(document.getElementById('urban-canopy-m').value),
-                vertical_clearance_m: parseFloat(document.getElementById('vertical-clearance-m').value),
-                waypoint_spacing_m: parseFloat(document.getElementById('waypoint-spacing-m').value)
-            };
+            const startLng = parseFloat(startVal[0]);
+            const startLat = parseFloat(startVal[1]);
+            const endLng = parseFloat(endVal[0]);
+            const endLat = parseFloat(endVal[1]);
+            const vehicleAlt = parseFloat(document.getElementById('uav-alt-m').value);
+            const corridorWidth = parseFloat(document.getElementById('uav-width-m').value);
+            const canopy = parseFloat(document.getElementById('urban-canopy-m').value);
+            const clearance = parseFloat(document.getElementById('vertical-clearance-m').value);
+            const spacing = parseFloat(document.getElementById('waypoint-spacing-m').value);
+
+            const invalidFields = [];
+            if (!Number.isFinite(startLng) || !Number.isFinite(startLat)) invalidFields.push('START');
+            if (!Number.isFinite(endLng) || !Number.isFinite(endLat)) invalidFields.push('END');
+            if (!Number.isFinite(vehicleAlt)) invalidFields.push('UAV ALT');
+            if (!Number.isFinite(corridorWidth)) invalidFields.push('UAV WIDTH');
+            if (!Number.isFinite(canopy)) invalidFields.push('冠层 m');
+            if (!Number.isFinite(clearance)) invalidFields.push('净空 m');
+            if (!Number.isFinite(spacing)) invalidFields.push('航点距 m');
 
             const statusEl = document.getElementById('route-status');
             const conflictEl = document.getElementById('conflict-status');
-            statusEl.innerText = "⏳ 正在计算 3D 避障走廊...";
+            if (invalidFields.length) {
+                statusEl.innerText = `❌ 输入参数无效: ${invalidFields.join(', ')}`;
+                statusEl.style.color = '#ff4d6d';
+                return;
+            }
+
+            const reqData = {
+                start_lng: startLng, start_lat: startLat,
+                end_lng: endLng, end_lat: endLat,
+                use_dynamic_zones: true,
+                vehicle_alt_m: vehicleAlt,
+                corridor_width_m: corridorWidth,
+                high_risk_weight: 8.0,
+                urban_canopy_height_m: canopy,
+                vertical_clearance_m: clearance,
+                waypoint_spacing_m: spacing,
+                vehicle_speed_mps: 15.0,
+                return_alternatives: true,
+                max_alternatives: 3
+            };
+
+            // Store planning inputs so navigation can reroute/adjust altitude later.
+            routeInputs = {
+                start_lng: startLng,
+                start_lat: startLat,
+                end_lng: endLng,
+                end_lat: endLat,
+                vehicle_alt_m: vehicleAlt,
+                corridor_width_m: corridorWidth,
+                high_risk_weight: reqData.high_risk_weight,
+                urban_canopy_height_m: canopy,
+                vertical_clearance_m: clearance,
+                waypoint_spacing_m: spacing,
+                vehicle_speed_mps: reqData.vehicle_speed_mps,
+            };
+
+            navigationActive = false;
+            navigationRerouteInFlight = false;
+            navigationLastRerouteCheckAtS = -9999;
+            statusEl.innerText = "⏳ 正在计算 2D 规划视图与 3D 城市峡谷航线...";
             statusEl.style.color = "#00ffcc";
-            conflictEl.innerText = "UAM CONFLICT: calculating...";
+            conflictEl.innerText = "UAM CONFLICT: waiting for navigation";
             conflictEl.style.color = "#ffaa00";
 
             try {
-                const response = await fetch('http://127.0.0.1:8000/api/v1/routing/plan', {
+                // Prevent UI from looking frozen on slow routing.
+                await new Promise(function (r) { return setTimeout(r, 0); });
+
+                const controller = new AbortController();
+                const timeoutId = setTimeout(function () { controller.abort(); }, 25000);
+                const json = await fetchJson('/api/v1/routing/plan', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(reqData)
-                });
-
-                const json = await response.json();
+                    body: JSON.stringify(reqData),
+                    signal: controller.signal,
+                }).finally(function () { clearTimeout(timeoutId); });
 
                 if (json.status === "failed") {
                     statusEl.innerText = "❌ 寻路失败: " + json.message;
                     statusEl.style.color = "#ff0033";
+                    renderRouteCandidates([]);
+                    return;
+                }
+                if (json.status !== 'success' || !json.data) {
+                    statusEl.innerText = `❌ 后端返回异常: ${json.message || JSON.stringify(json)}`;
+                    statusEl.style.color = "#ff0033";
+                    renderRouteCandidates([]);
                     return;
                 }
 
-                // 清理旧路径
-                if (currentRouteEntity) viewer.entities.remove(currentRouteEntity);
-                if (uavEntity) viewer.entities.remove(uavEntity);
-                if (evtolEntity) viewer.entities.remove(evtolEntity);
-                if (uavCorridorEntity) viewer.entities.remove(uavCorridorEntity);
-                if (evtolCorridorEntity) viewer.entities.remove(evtolCorridorEntity);
-                if (uavAnimTimer) clearInterval(uavAnimTimer);
-                if (evtolAnimTimer) clearInterval(evtolAnimTimer);
+                if (selectedRouteEntity) { viewer.entities.remove(selectedRouteEntity); selectedRouteEntity = null; }
+                clearPlanningEntities();
+                clearNavigationEntities();
+
+                currentPlanPayload = json.data;
+                currentCandidates = json.data.candidates || [];
+                selectedCandidateIndex = 0;
+                setWorkflowMode('planning');
+                viewer.trackedEntity = undefined;
+                
+                // Corridor constraints + fences tied to the planner building volumes.
+                clearElectronicFences();
+                updateCorridorConstraintsFromPlan(json.data);
+
+                if (json.data.urban_scene && json.data.urban_scene.obstacles) {
+                    await renderUrbanObstacles(json.data.urban_scene.obstacles, 'plan');
+                } else if (!hkTilesLoaded) {
+                    await bootstrapUrbanObstacleFallback();
+                }
+                
+                if (document.getElementById('toggle-electronic-fence')?.checked !== false) {
+                    await generateElectronicFencesFromPlan(json.data);
+                }
 
                 const meta = json.data.meta || {};
                 const raw3d = json.data.route_3d && json.data.route_3d.features && json.data.route_3d.features[0]
@@ -787,190 +2373,204 @@
                 if (!coords3 || !coords3.length) {
                     coords3 = raw2d.map(function (p) { return [p[0], p[1], uavAltEff]; });
                 } else {
-                    coords3 = coords3.map(function (p) {
-                        return p.length >= 3 ? p : [p[0], p[1], uavAltEff];
-                    });
+                    coords3 = coords3.map(function (p) { return p.length >= 3 ? p : [p[0], p[1], uavAltEff]; });
                 }
-
                 coords3 = buildRunwayProfile(coords3, uavAltEff);
-                lastFlightPathDisplay = coords3.map(function (c) { return [c[0], c[1], c[2]]; });
 
-                const uavWidth = parseFloat(document.getElementById('uav-width-m').value);
-                const evtolAlt = parseFloat(document.getElementById('evtol-alt-m').value);
-                const evtolWidth = parseFloat(document.getElementById('evtol-width-m').value);
-                const evtolDelayS = parseFloat(document.getElementById('evtol-delay-s').value);
+                const backendMotion = Array.isArray(json.data.motion_profile) ? json.data.motion_profile : [];
+                currentSelectedPath = coords3.map(function (p) { return [p[0], p[1], p[2]]; });
+                currentMotionProfile = normalizeMotionProfileFromPlan(currentCandidates[0] || {}, coords3, backendMotion, meta);
+                lastFlightPathDisplay = currentMotionProfile.map(function (p) { return [p.lng, p.lat, p.alt]; });
+                lastUavAltDisplay = uavAltEff;
+                syncFlightAltitudeControl(uavAltEff, uavAltEff);
 
-                const flatH = [];
-                const flatEvtolH = [];
-                for (let i = 0; i < coords3.length; i++) {
-                    flatH.push(coords3[i][0], coords3[i][1], coords3[i][2]);
-                    flatEvtolH.push(coords3[i][0], coords3[i][1], evtolAlt);
-                }
+                renderPlanningScene({ status: 'success', data: json.data });
+                updatePlanningSummary(json.data, currentCandidates[0] || { candidate_id: 'CAND-01', risk_level: 'Safe', distance_m: meta.distance_m, estimated_flight_time_s: meta.estimated_flight_time_s });
+                drawAltitudeChart(currentMotionProfile);
+                document.getElementById('flight-progress').value = '0';
+                setFlightProgress(0);
 
-                // 绘制 UAV / eVTOL 两套安全走廊（沿三维航迹）
-                uavCorridorEntity = viewer.entities.add({
-                    name: "UAV Safety Corridor",
-                    corridor: {
-                        positions: Cesium.Cartesian3.fromDegreesArrayHeights(flatH),
-                        width: uavWidth,
-                        height: 160.0,
-                        extrudedHeight: Math.max(0.0, uavAltEff - 60.0),
-                        material: Cesium.Color.LIME.withAlpha(0.35),
-                        outline: true,
-                        outlineColor: Cesium.Color.LIME
-                    }
-                });
-
-                evtolCorridorEntity = viewer.entities.add({
-                    name: "eVTOL Safety Corridor",
-                    corridor: {
-                        positions: Cesium.Cartesian3.fromDegreesArrayHeights(flatEvtolH),
-                        width: evtolWidth,
-                        height: 220.0,
-                        extrudedHeight: Math.max(0.0, evtolAlt - 90.0),
-                        material: Cesium.Color.CYAN.withAlpha(0.35),
-                        outline: true,
-                        outlineColor: Cesium.Color.CYAN
-                    }
-                });
-
-                // 初始位置点
-                const startLng = coords3[0][0], startLat = coords3[0][1];
-                uavEntity = viewer.entities.add({
-                    name: "UAV",
-                    position: Cesium.Cartesian3.fromDegrees(startLng, startLat, uavAltEff),
-                    point: { pixelSize: 10, color: Cesium.Color.LIME, outlineColor: Cesium.Color.BLACK, outlineWidth: 2 },
-                    label: { text: "UAV", font: '14pt sans-serif', verticalOrigin: Cesium.VerticalOrigin.BOTTOM, pixelOffset: new Cesium.Cartesian2(0, -15) }
-                });
-                evtolEntity = viewer.entities.add({
-                    name: "eVTOL",
-                    position: Cesium.Cartesian3.fromDegrees(startLng, startLat, evtolAlt),
-                    point: { pixelSize: 10, color: Cesium.Color.CYAN, outlineColor: Cesium.Color.BLACK, outlineWidth: 2 },
-                    label: { text: "eVTOL", font: '14pt sans-serif', verticalOrigin: Cesium.VerticalOrigin.BOTTOM, pixelOffset: new Cesium.Cartesian2(0, -15) }
-                });
-
-                // 轻量仿真：沿路径按时间推进
-                const uavDurationSec = 55;
-                const evtolDurationSec = 55;
-
-                function lerp(a, b, t) { return a + (b - a) * t; }
-                function haversineMeters(lng1, lat1, lng2, lat2) {
-                    const R = 6371000;
-                    const dLat = Cesium.Math.toRadians(lat2 - lat1);
-                    const dLng = Cesium.Math.toRadians(lng2 - lng1);
-                    const s1 = Math.sin(dLat/2);
-                    const s2 = Math.sin(dLng/2);
-                    const a = s1*s1 + Math.cos(Cesium.Math.toRadians(lat1)) * Math.cos(Cesium.Math.toRadians(lat2)) * s2*s2;
-                    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
-                    return R * c;
-                }
-
-                function posAtTime(coords3, t, durationSec) {
-                    const maxIndex = coords3.length - 1;
-                    const p = Math.max(0, Math.min(1, t / durationSec)) * maxIndex;
-                    const i = Math.floor(p);
-                    const j = Math.min(i + 1, maxIndex);
-                    const frac = p - i;
-                    const lng = lerp(coords3[i][0], coords3[j][0], frac);
-                    const lat = lerp(coords3[i][1], coords3[j][1], frac);
-                    const alt = lerp(coords3[i][2], coords3[j][2], frac);
-                    return { lng, lat, alt };
-                }
-
-                function estimateConflict() {
-                    const horizThrM = 200; // 简化阈值
-                    const vertThrM = 150;
-                    const stepS = 1.0;
-                    let minSep = Infinity;
-                    let conflict = false;
-
-                    const totalT = Math.max(uavDurationSec, evtolDelayS + evtolDurationSec);
-                    for (let t = 0; t <= totalT; t += stepS) {
-                        const uavPos = posAtTime(coords3, t, uavDurationSec);
-                        const evtolT = t - evtolDelayS;
-                        const evtolPos = evtolT < 0
-                            ? { lng: coords3[0][0], lat: coords3[0][1] }
-                            : posAtTime(coords3, evtolT, evtolDurationSec);
-                        const horiz = haversineMeters(uavPos.lng, uavPos.lat, evtolPos.lng, evtolPos.lat);
-                        const vert = Math.abs(uavPos.alt - evtolAlt);
-                        const sep = Math.sqrt(horiz*horiz + vert*vert);
-                        minSep = Math.min(minSep, sep);
-                        if (horiz < horizThrM && vert < vertThrM) {
-                            conflict = true;
-                            break;
-                        }
-                    }
-                    if (conflict) {
-                        conflictEl.innerText = `UAM CONFLICT: HIGH (min sep ~ ${minSep.toFixed(0)} m)`;
-                        conflictEl.style.color = "#ff0033";
-                    } else {
-                        conflictEl.innerText = `UAM CONFLICT: LOW (min sep ~ ${minSep.toFixed(0)} m)`;
-                        conflictEl.style.color = "#00ff00";
-                    }
-                }
-                estimateConflict();
-
-                // 再调用一次后端 UATM 冲突 API 做“真实判定”
-                const apiConflict = await callUatmConflict(coords3, uavAltEff, evtolAlt, evtolDelayS);
-                if (apiConflict && apiConflict.status === "success") {
-                    const tag = apiConflict.conflict ? "HIGH" : "LOW";
-                    const sep = apiConflict.min_sep_m != null ? apiConflict.min_sep_m.toFixed(0) : "N/A";
-                    conflictEl.innerText = `UAM CONFLICT (${tag}) by API, min sep ~ ${sep} m`;
-                    conflictEl.style.color = apiConflict.conflict ? "#ff0033" : "#00ff00";
-                }
-
-                // 评分：使用规划出的 3D 路径调用后端 safety-score
-                const scoreResp = await callSafetyScore(coords3);
-                renderSafetyScore(scoreResp);
-
-                // 开始动画 + 周期性 Geofence 检查
-                let startTs = performance.now();
-                let geofenceTick = 0;
-                uavAnimTimer = setInterval(async () => {
-                    const t = (performance.now() - startTs) / 1000;
-                    const p = posAtTime(coords3, t, uavDurationSec);
-                    uavEntity.position = Cesium.Cartesian3.fromDegrees(p.lng, p.lat, p.alt);
-
-                    geofenceTick++;
-                    if (geofenceTick % 15 === 0) { // 约每 0.9s 查一次
-                        const gf = await callGeofenceCheck(
-                            { lng: p.lng, lat: p.lat, alt: p.alt },
-                            json.data.corridor,
-                            p.alt - 60,
-                            p.alt + 60
-                        );
-                        if (gf && gf.status === "success" && !gf.ok) {
-                            conflictEl.innerText =
-                                "GEOFENCE VIOLATION: " +
-                                `outside=${gf.violations.geofence_outside_corridor}, ` +
-                                `alt=${gf.violations.alt_out_of_range}, ` +
-                                `nofly=${gf.violations.inside_nofly}`;
-                            conflictEl.style.color = "#ff0033";
-                        }
-                    }
-                }, 60);
-
-                evtolAnimTimer = setInterval(() => {
-                    const t = (performance.now() - startTs) / 1000;
-                    const evtolT = t - evtolDelayS;
-                    const p = evtolT < 0
-                        ? { lng: coords3[0][0], lat: coords3[0][1] }
-                        : posAtTime(coords3, evtolT, evtolDurationSec);
-                    evtolEntity.position = Cesium.Cartesian3.fromDegrees(p.lng, p.lat, evtolAlt);
-                }, 60);
-
-                let okMsg = `✅ 规划成功! 航迹点 ${coords3.length}，MSL 巡航约 ${uavAltEff.toFixed(0)} m`;
-                if (meta.cruise_alt_bumped_for_obstacles) {
-                    okMsg += `（已按冠层+净空抬高，原请求 ${uavAltReq.toFixed(0)} m）`;
-                }
-                statusEl.innerText = okMsg;
-                statusEl.style.color = "#00ff00";
+                statusEl.innerText = `✅ 规划完成 · 推荐航线 ${currentCandidates[0] ? currentCandidates[0].candidate_id : 'N/A'} · 点击 Start Navigation 进入 3D 导航态`;
+                statusEl.style.color = "#00e58a";
+                conflictEl.innerText = "UAM CONFLICT: ready";
+                conflictEl.style.color = "#ffaa00";
+                renderSafetyScore(await callSafetyScore(coords3));
+                renderRouteCandidates(currentCandidates);
 
             } catch (e) {
-                statusEl.innerText = "❌ 连接后端引擎失败";
+                if (e && e.name === 'AbortError') {
+                    statusEl.innerText = "❌ 规划超时：后端可能较忙/网络波动，请稍后再试";
+                } else {
+                    statusEl.innerText = `❌ 请求失败: ${e && e.message ? e.message : 'unknown error'} (${apiUrl('/api/v1/routing/plan')})`;
+                }
                 statusEl.style.color = "#ff0033";
                 renderSafetyScore(null);
+                renderRouteCandidates([]);
             }
+        }
+
+        function markerAt(lng, lat, color, labelText) {
+            return viewer.entities.add({
+                position: Cesium.Cartesian3.fromDegrees(lng, lat, 15),
+                point: {
+                    pixelSize: 11,
+                    color: color,
+                    outlineColor: Cesium.Color.BLACK,
+                    outlineWidth: 2
+                },
+                label: {
+                    text: labelText,
+                    font: '13px sans-serif',
+                    verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+                    pixelOffset: new Cesium.Cartesian2(0, -16),
+                    fillColor: Cesium.Color.WHITE,
+                    outlineColor: Cesium.Color.BLACK,
+                    outlineWidth: 2,
+                    style: Cesium.LabelStyle.FILL_AND_OUTLINE
+                }
+            });
+        }
+
+        const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+        handler.setInputAction(async function (movement) {
+            const feature = findFeatureAtClick(movement.position);
+            if (feature) {
+                highlightFeature(feature);
+            } else {
+                clearFeatureHighlight();
+            }
+
+            const carto = new Cesium.Cartographic();
+            if (!pickSurfaceCartographic(movement.position, carto)) {
+                return;
+            }
+            const lng = Cesium.Math.toDegrees(carto.longitude);
+            const lat = Cesium.Math.toDegrees(carto.latitude);
+            const lngStr = lng.toFixed(6);
+            const latStr = lat.toFixed(6);
+
+            // First priority: 3D tile feature attributes.
+            if (feature) {
+                const baseHtml = formatFeatureHtml(feature, lngStr, latStr);
+                const buildingName = extractBuildingName(feature);
+                const district = extractDistrictName(feature);
+                const address = extractAddressText(feature);
+                let title = buildingName || '建筑要素';
+                let extra = '';
+                if (district) extra += `<div class="prop-line"><strong>District</strong>：${escapeHtml(district)}</div>`;
+                if (address) extra += `<div class="prop-line"><strong>Address</strong>：${escapeHtml(address)}</div>`;
+                setInfoPanelHtml(title, `${baseHtml}${extra}`);
+                if (!buildingName || !address) {
+                    const rid = ++latestInfoRequestId;
+                    reverseGeocode(lng, lat).then(function (geo) {
+                        if (rid !== latestInfoRequestId || !geo) return;
+                        const t = (!buildingName && geo.name) ? geo.name : title;
+                        const enrich = geo.displayName
+                            ? `${baseHtml}${extra}<div class="prop-line"><strong>Geo</strong>：${escapeHtml(geo.displayName)}</div>`
+                            : `${baseHtml}${extra}`;
+                        setInfoPanelHtml(t, enrich);
+                    }).catch(function (_e) {});
+                }
+                return;
+            }
+
+            // Second priority: backend obstacle entities.
+            const picked = viewer.scene.pick(movement.position);
+            const ent = picked && picked.id ? picked.id : null;
+            if (ent && ent.properties) {
+                const label = getPropValue(ent, 'label') || getPropValue(ent, 'building_id') || 'Urban Obstacle';
+                const kind = getPropValue(ent, 'kind') || '--';
+                const h = getPropValue(ent, 'height_m');
+                const zmin = getPropValue(ent, 'z_min_m');
+                const zmax = getPropValue(ent, 'z_max_m');
+                setInfoPanelHtml(
+                    String(label),
+                    `<p class="coord">经度 ${lngStr} · 纬度 ${latStr}</p>
+                     <div class="prop-line"><strong>kind</strong>：${escapeHtml(kind)}</div>
+                     <div class="prop-line"><strong>height_m</strong>：${escapeHtml(h != null ? h : '--')}</div>
+                     <div class="prop-line"><strong>z_min_m</strong>：${escapeHtml(zmin != null ? zmin : '--')}</div>
+                     <div class="prop-line"><strong>z_max_m</strong>：${escapeHtml(zmax != null ? zmax : '--')}</div>`
+                );
+                return;
+            }
+        }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+
+        handler.setInputAction(function (movement) {
+            const carto = new Cesium.Cartographic();
+            if (!pickSurfaceCartographic(movement.position, carto)) return;
+            const lng = Cesium.Math.toDegrees(carto.longitude);
+            const lat = Cesium.Math.toDegrees(carto.latitude);
+            if (clickCount % 2 === 0) {
+                document.getElementById('start-coords').value = `${lng.toFixed(4)}, ${lat.toFixed(4)}`;
+                if (startEntity) viewer.entities.remove(startEntity);
+                startEntity = markerAt(lng, lat, Cesium.Color.LIME, 'START');
+            } else {
+                document.getElementById('end-coords').value = `${lng.toFixed(4)}, ${lat.toFixed(4)}`;
+                if (endEntity) viewer.entities.remove(endEntity);
+                endEntity = markerAt(lng, lat, Cesium.Color.ORANGE, 'END');
+            }
+            clickCount += 1;
+        }, Cesium.ScreenSpaceEventType.RIGHT_CLICK);
+
+        // Left sidebar collapse/expand.
+        const sidebarToggleBtn = document.getElementById('sidebar-toggle-btn');
+        const uiPanelEl = document.getElementById('ui-panel');
+        if (sidebarToggleBtn && uiPanelEl) {
+            const saved = localStorage.getItem('utm_sidebar_collapsed') === '1';
+            uiPanelEl.classList.toggle('ui-panel-collapsed', saved);
+            sidebarToggleBtn.innerText = saved ? '⟩' : '⟨';
+            sidebarToggleBtn.addEventListener('click', function () {
+                const nowCollapsed = !uiPanelEl.classList.contains('ui-panel-collapsed');
+                uiPanelEl.classList.toggle('ui-panel-collapsed', nowCollapsed);
+                sidebarToggleBtn.innerText = nowCollapsed ? '⟩' : '⟨';
+                localStorage.setItem('utm_sidebar_collapsed', nowCollapsed ? '1' : '0');
+            });
+        }
+
+        function isTypingTarget(el) {
+            const tag = (el && el.tagName ? el.tagName : '').toLowerCase();
+            return tag === 'input' || tag === 'textarea' || (el && el.isContentEditable);
+        }
+
+        // WASD steering during navigation.
+        document.addEventListener('keydown', function (e) {
+            if (!navigationActive) return;
+            if (isTypingTarget(e.target)) return;
+            const k = (e.key || '').toLowerCase();
+            if (k === 'w' || e.code === 'ArrowUp') {
+                navKeyState.w = true;
+                e.preventDefault();
+            } else if (k === 's' || e.code === 'ArrowDown') {
+                navKeyState.s = true;
+                e.preventDefault();
+            } else if (k === 'a' || e.code === 'ArrowLeft') {
+                navKeyState.a = true;
+                e.preventDefault();
+            } else if (k === 'd' || e.code === 'ArrowRight') {
+                navKeyState.d = true;
+                e.preventDefault();
+            }
+        });
+
+        document.addEventListener('keyup', function (e) {
+            const k = (e.key || '').toLowerCase();
+            if (k === 'w' || e.code === 'ArrowUp') navKeyState.w = false;
+            else if (k === 's' || e.code === 'ArrowDown') navKeyState.s = false;
+            else if (k === 'a' || e.code === 'ArrowLeft') navKeyState.a = false;
+            else if (k === 'd' || e.code === 'ArrowRight') navKeyState.d = false;
+        });
+
+        document.getElementById('building-info-close').addEventListener('click', hideInfoPanel);
+
+        // During navigation, changing UAV altitude should trigger a fast reroute.
+        const uavAltEl = document.getElementById('uav-alt-m');
+        if (uavAltEl) {
+            uavAltEl.addEventListener('change', function () {
+                if (!navigationActive) return;
+                const nextAlt = parseFloat(uavAltEl.value);
+                if (!Number.isFinite(nextAlt)) return;
+                rerouteNavigation(nextAlt, { skipCamera: true, suppressChecks: true }).catch(function (_e) {});
+            });
         }
     </script>
 </body>
