@@ -1,4 +1,3 @@
-
 # 需求手册
 ## 项目：智慧城市低空航空管理数字孪生系统
 **Digital Twin of Dynamic No-Fly and High-Risk Zones for Smart City LAE Management**
@@ -260,6 +259,46 @@ $$
 | Phase 4 | 第10~12周 | 3D可视化界面 + 走廊规划集成 |
 | Phase 5 | 第13~14周 | 系统集成测试 + 演示准备 |
 | Phase 6 | 第15周 | 最终报告与展示 |
+
+---
+
+## Maritime AISstream 风险模块 (Phase 1)
+
+- 环境变量：
+  - `AISSTREAM_API_KEY`：AISstream API Key（必填）
+  - `AISSTREAM_WS_URL`：WebSocket 地址，默认 `wss://stream.aisstream.io/v0/stream`
+  - `AISSTREAM_BBOXES`：多个边界框，格式 `min_lat,min_lng,max_lat,max_lng;...`
+  - `AISSTREAM_WINDOW_S`：滑动窗口秒数，默认 `300`
+  - `AISSTREAM_RADIUS_M`：风险查询半径（米），默认 `2000`
+- API：`GET /api/v1/maritime/risk?lat=...&lng=...&radius_m=...`
+- 测试脚本：`python -u scripts/test_maritime_risk.py`（加 `--live` 可连实时 WebSocket）
+
+---
+
+## Crowd Density 风险模块 (Phase 2)
+
+- 环境变量：
+  - `CROWD_TRAFFIC_URL`：交通速度 XML 数据源
+  - `CROWD_INCIDENT_URL`：事故 XML 数据源
+  - `CROWD_POLL_S`：轮询间隔秒数，默认 `300`
+  - `CROWD_TIMEOUT_S`：请求超时秒数，默认 `5`
+  - `CROWD_RADIUS_M`：风险查询半径（米），默认 `2000`
+- API：`GET /api/v1/crowd/risk?lat=...&lng=...&radius_m=...`
+- 测试脚本：`python -u scripts/test_crowd_risk.py`
+
+---
+
+## Event 风险模块 (Phase 3)
+
+- 环境变量：
+  - `GDELT_API_URL`：GDELT 事件 API 地址
+  - `GDELT_MAX_RECORDS`：最大拉取事件数，默认 `50`
+  - `GDELT_TIMEOUT_S`：请求超时秒数，默认 `5`
+  - `GDELT_CACHE_TTL_S`：缓存秒数，默认 `180`
+  - `GDELT_MIN_INTERVAL_S`：最小请求间隔秒数，默认 `8`
+  - `GDELT_HALF_LIFE_H`：时间衰减半衰期（小时），默认 `24`
+- API：`GET /api/v1/event/risk?lat=...&lng=...&radius_km=...`
+- 测试脚本：`python -u scripts/test_event_risk.py`
 
 ---
 

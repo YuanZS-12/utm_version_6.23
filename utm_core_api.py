@@ -13,6 +13,9 @@ from time import perf_counter
 import heapq
 from shapely.geometry import LineString, Point, shape, mapping  # shape 可以把 GeoJSON 直接变成 Shapely 几何对象
 from shapely.prepared import prep
+from maritime_risk_engine import MaritimeRiskEngine
+from crowd_density_engine import CrowdDensityEngine
+from event_risk_engine import EventRiskEngine
 
 app = FastAPI(title="KTT-18 UTM Core API", version="2.0")
 
@@ -47,19 +50,13 @@ async def optional_api_key_guard(request: Request, call_next):
         )
     return await call_next(request)
 
-# ==========================================
-# 1. 动态加载你清洗好的真实 GeoJSON 数据
-# ==========================================
+
 GEOJSON_PATH = "/Users/albert/Desktop/毕业设计/data/UTM_Base_NoFly.geojson"
 
 NO_FLY_POLYGONS: List[Any] = []
 RAW_GEOJSON_DATA = None
 
-# -------------------------------
-# Risk Model Parameters (deg approx)
-# -------------------------------
-# 备注：我们在“经纬度平面（EPSG:4326）”上直接做 buffer/距离判断，
-# 这是用于毕设演示/可视化的近似。香港区域范围较小，因此误差可接受。
+
 LAT_REF = 22.285
 
 HIGH_RISK_BASE_BUFFER_M = 300.0
@@ -76,9 +73,12 @@ DEFAULT_SAFETY_WEIGHTS: Dict[str, float] = {
     "weather": 0.30,
     "crowd_density": 0.25,
     "regulation_distance": 0.25,
-    "maritime": 0.15,
+    "maritime": 0.20,
     "event": 0.05,
 }
+
+NO_FLY_RISK_THRESHOLD = 90.0
+HIGH_RISK_THRESHOLD = 70.0
 
 # 3D 城市峡谷规划的默认几何与运动学参数
 DEFAULT_VEHICLE_RADIUS_M = 1.5
@@ -94,8 +94,71 @@ HIFLEET_API_KEY = os.getenv("HIFLEET_API_KEY", "").strip()
 HIFLEET_API_TIMEOUT_S = max(1.0, float(os.getenv("HIFLEET_API_TIMEOUT_S", "2.5")))
 HIFLEET_CACHE_TTL_S = max(30.0, float(os.getenv("HIFLEET_CACHE_TTL_S", "180.0")))
 
+AISSTREAM_WS_URL = os.getenv("AISSTREAM_WS_URL", "wss://stream.aisstream.io/v0/stream").strip()
+AISSTREAM_API_KEY = os.getenv("AISSTREAM_API_KEY", "").strip()
+AISSTREAM_BBOXES = os.getenv("AISSTREAM_BBOXES", "21.5,113.8,22.6,114.5").strip()
+AISSTREAM_WINDOW_S = int(os.getenv("AISSTREAM_WINDOW_S", "300"))
+AISSTREAM_RADIUS_M = float(os.getenv("AISSTREAM_RADIUS_M", "2000"))
+
+CROWD_TRAFFIC_URL = os.getenv("CROWD_TRAFFIC_URL", "https://resource.data.one.gov.hk/td/sm/traffic-data.xml").strip()
+CROWD_INCIDENT_URL = os.getenv("CROWD_INCIDENT_URL", "https://resource.data.one.gov.hk/td/tis/special-traffic-news.xml").strip()
+CROWD_POLL_S = int(os.getenv("CROWD_POLL_S", "300"))
+CROWD_TIMEOUT_S = float(os.getenv("CROWD_TIMEOUT_S", "5"))
+CROWD_RADIUS_M = float(os.getenv("CROWD_RADIUS_M", "2000"))
+
+GDELT_API_URL = os.getenv("GDELT_API_URL", "https://api.gdeltproject.org/api/v2/events/search").strip()
+GDELT_MAX_RECORDS = int(os.getenv("GDELT_MAX_RECORDS", "50"))
+GDELT_TIMEOUT_S = float(os.getenv("GDELT_TIMEOUT_S", "5"))
+GDELT_CACHE_TTL_S = int(os.getenv("GDELT_CACHE_TTL_S", "180"))
+GDELT_MIN_INTERVAL_S = int(os.getenv("GDELT_MIN_INTERVAL_S", "8"))
+GDELT_HALF_LIFE_H = float(os.getenv("GDELT_HALF_LIFE_H", "24"))
+
 _HIFLEET_CACHE: Dict[str, Any] = {"ts": 0.0, "risk": None, "source": "fallback"}
 
+
+def _parse_aisstream_bboxes(value: str) -> List[List[List[float]]]:
+    boxes = []
+    for part in value.split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        items = [p.strip() for p in part.split(",") if p.strip()]
+        if len(items) != 4:
+            continue
+        try:
+            min_lat, min_lng, max_lat, max_lng = (float(x) for x in items)
+        except ValueError:
+            continue
+        boxes.append([[min_lat, min_lng], [max_lat, max_lng]])
+    if not boxes:
+        boxes = [[[21.5, 113.8], [22.6, 114.5]]]
+    return boxes
+
+
+MARITIME_ENGINE = MaritimeRiskEngine(
+    api_key=AISSTREAM_API_KEY,
+    bounding_boxes=_parse_aisstream_bboxes(AISSTREAM_BBOXES),
+    window_seconds=AISSTREAM_WINDOW_S,
+    default_radius_m=AISSTREAM_RADIUS_M,
+    ws_url=AISSTREAM_WS_URL,
+)
+
+CROWD_ENGINE = CrowdDensityEngine(
+    traffic_url=CROWD_TRAFFIC_URL,
+    incident_url=CROWD_INCIDENT_URL,
+    poll_interval_s=CROWD_POLL_S,
+    timeout_s=CROWD_TIMEOUT_S,
+    radius_m=CROWD_RADIUS_M,
+)
+
+EVENT_ENGINE = EventRiskEngine(
+    api_url=GDELT_API_URL,
+    max_records=GDELT_MAX_RECORDS,
+    timeout_s=GDELT_TIMEOUT_S,
+    cache_ttl_s=GDELT_CACHE_TTL_S,
+    min_interval_s=GDELT_MIN_INTERVAL_S,
+    half_life_hours=GDELT_HALF_LIFE_H,
+)
 
 def meters_to_degrees_lat(meters: float) -> float:
     """Meters -> degrees latitude (approx)."""
@@ -217,9 +280,8 @@ def load_real_nofly_zones():
         with open(GEOJSON_PATH, 'r', encoding='utf-8') as f:
             RAW_GEOJSON_DATA = json.load(f)
 
-            # 遍历你 GeoJSON 里的每一个禁飞区，存入高精度空间碰撞引擎
+            
             for feature in RAW_GEOJSON_DATA.get('features', []):
-                # shape() 能自动把 GeoJSON 转换为底层的 Polygon/MultiPolygon
                 geom = shape(feature['geometry'])
                 NO_FLY_POLYGONS.append(geom)
 
@@ -232,6 +294,26 @@ def load_real_nofly_zones():
 load_real_nofly_zones()
 
 
+@app.on_event("startup")
+def _start_maritime_engine() -> None:
+    MARITIME_ENGINE.start()
+
+
+@app.on_event("startup")
+def _start_crowd_engine() -> None:
+    CROWD_ENGINE.start()
+
+
+@app.on_event("shutdown")
+def _stop_maritime_engine() -> None:
+    MARITIME_ENGINE.stop()
+
+
+@app.on_event("shutdown")
+def _stop_crowd_engine() -> None:
+    CROWD_ENGINE.stop()
+
+
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -242,11 +324,10 @@ def iso_after_minutes(minutes: int) -> str:
 
 def normalize_weights(weights: Optional[Dict[str, float]]) -> Dict[str, float]:
     base = dict(DEFAULT_SAFETY_WEIGHTS)
-    if not weights:
-        return base
-    for k in base.keys():
-        if k in weights:
-            base[k] = max(0.0, float(weights[k]))
+    if weights:
+        for k in base.keys():
+            if k in weights:
+                base[k] = max(0.0, float(weights[k]))
     s = sum(base.values())
     if s <= 1e-9:
         return dict(DEFAULT_SAFETY_WEIGHTS)
@@ -383,6 +464,53 @@ def mock_context_risk_0_100(level: str) -> Dict[str, Any]:
     if level == "MODERATE":
         return {"crowd_density": 35.0, "maritime": 40.0, "event": 25.0, "maritime_source": "mock"}
     return {"crowd_density": 15.0, "maritime": 20.0, "event": 10.0, "maritime_source": "mock"}
+
+
+def maritime_risk_0_100(points: List["SafetyLocation"], fallback: float) -> Tuple[float, str]:
+    status = MARITIME_ENGINE.status()
+    if (status.get("report_count") or 0.0) <= 0:
+        return fallback, "fallback"
+    risks = []
+    for p in points:
+        data = MARITIME_ENGINE.get_risk(lng=p.lon, lat=p.lat)
+        risks.append(float(data.get("risk_maritime", fallback)))
+    if not risks:
+        return fallback, "fallback"
+    return sum(risks) / max(1, len(risks)), "aisstream"
+
+
+def crowd_density_risk_0_100(points: List["SafetyLocation"], fallback: float) -> float:
+    status = CROWD_ENGINE.status()
+    if (status.get("traffic_count") or 0.0) <= 0 and (status.get("incident_count") or 0.0) <= 0:
+        return fallback
+    risks = []
+    for p in points:
+        data = CROWD_ENGINE.get_risk(lat=p.lat, lng=p.lon)
+        risks.append(float(data.get("risk_crowd", fallback)))
+    if not risks:
+        return fallback
+    return sum(risks) / max(1, len(risks))
+
+
+def event_risk_0_100(points: List["SafetyLocation"], fallback: float) -> float:
+    status = EVENT_ENGINE.status()
+    if not EVENT_ENGINE or status.get("cache_size", 0.0) < 0:
+        return fallback
+    risks = []
+    for p in points:
+        data = EVENT_ENGINE.get_risk(lat=p.lat, lng=p.lon)
+        risks.append(float(data.get("risk_event", fallback)))
+    if not risks:
+        return fallback
+    return sum(risks) / max(1, len(risks))
+
+
+def risk_zone_class(total_risk: float) -> str:
+    if total_risk >= NO_FLY_RISK_THRESHOLD:
+        return "No-Fly Zone"
+    if total_risk >= HIGH_RISK_THRESHOLD:
+        return "High-Risk Zone"
+    return "Normal"
 
 
 def safety_label(score: float) -> str:
@@ -585,6 +713,27 @@ def get_weather_risk():
         return {"status": "error", "level": "UNKNOWN", "color": "#888888", "warnings": ["天文台API断开"]}
 
 
+@app.get("/api/v1/maritime/risk")
+def get_maritime_risk(lat: float, lng: float, radius_m: Optional[float] = None):
+    data = MARITIME_ENGINE.get_risk(lng=lng, lat=lat, radius_m=radius_m)
+    engine_status = MARITIME_ENGINE.status()
+    return {"status": "success", "data": data, "engine": engine_status}
+
+
+@app.get("/api/v1/crowd/risk")
+def get_crowd_risk(lat: float, lng: float, radius_m: Optional[float] = None):
+    data = CROWD_ENGINE.get_risk(lat=lat, lng=lng, radius_m=radius_m)
+    engine_status = CROWD_ENGINE.status()
+    return {"status": "success", "data": data, "engine": engine_status}
+
+
+@app.get("/api/v1/event/risk")
+def get_event_risk(lat: float, lng: float, radius_km: float = 10.0):
+    data = EVENT_ENGINE.get_risk(lat=lat, lng=lng, radius_km=radius_km)
+    engine_status = EVENT_ENGINE.status()
+    return {"status": "success", "data": data, "engine": engine_status}
+
+
 # ==========================================
 # 3. 核心算法：A* 避障引擎 (包含空间算力优化)
 # ==========================================
@@ -675,6 +824,7 @@ def compute_safety_score(
     points: List[SafetyLocation],
     use_dynamic_zones: bool,
     weights_in: Optional[Dict[str, float]],
+    use_live_event: bool = True,
 ) -> Dict[str, Any]:
     wx = get_weather_context()
     weights = normalize_weights(weights_in)
@@ -686,16 +836,19 @@ def compute_safety_score(
 
     weather_risk = weather_score_to_risk_0_100(wx["score"])
     context = mock_context_risk_0_100(wx["level"])
+    maritime_risk, maritime_source = maritime_risk_0_100(points, context["maritime"])
+    crowd_risk = crowd_density_risk_0_100(points, context["crowd_density"])
+    event_risk = event_risk_0_100(points, context["event"]) if use_live_event else context["event"]
 
     regulation_risks = [regulation_distance_risk_0_100(p.lon, p.lat, nofly_polygons) for p in points]
     regulation_risk = sum(regulation_risks) / max(1, len(regulation_risks))
 
     risks = {
         "weather": weather_risk,
-        "crowd_density": context["crowd_density"],
+        "crowd_density": crowd_risk,
         "regulation_distance": regulation_risk,
-        "maritime": context["maritime"],
-        "event": context["event"],
+        "maritime": maritime_risk,
+        "event": event_risk,
     }
 
     total_risk = 0.0
@@ -708,15 +861,20 @@ def compute_safety_score(
     safety_score = max(0.0, min(100.0, 100.0 - total_risk))
     return {
         "safety_score": round(safety_score, 2),
+        "total_risk": round(total_risk, 2),
+        "zone_class": risk_zone_class(total_risk),
         "risk_level": safety_label(safety_score),
         "factors": factors,
+        "risk_details": {k: round(v, 2) for k, v in risks.items()},
+        "weights": {k: round(v, 4) for k, v in weights.items()},
         "valid_until": iso_after_minutes(15),
         "meta": {
             "weather_level": wx["level"],
             "weather_warnings": wx["warns"] or ["none"],
             "point_count": len(points),
             "use_dynamic_zones": use_dynamic_zones,
-            "maritime_source": context.get("maritime_source", "mock"),
+            "maritime_source": maritime_source,
+            "event_source": "gdelt" if use_live_event else "fallback",
         },
     }
 
@@ -1573,6 +1731,288 @@ def _plan_2d_escape_route(req: RouteRequest, nofly_polygons: List[Any], highrisk
     return None
 
 
+def _select_phase5_zone_polygons(use_dynamic_zones: bool, high_risk_enabled: bool) -> Tuple[List[Any], List[Any], Dict[str, Any]]:
+    if use_dynamic_zones:
+        wx = get_weather_context()
+        nofly_polygons = buffer_polygons(NO_FLY_POLYGONS, wx["nofly_extra_m"]) if wx["nofly_extra_m"] > 0 else NO_FLY_POLYGONS
+        highrisk_polygons = (
+            buffer_polygons(NO_FLY_POLYGONS, HIGH_RISK_BASE_BUFFER_M + wx["highrisk_extra_m"])
+            if high_risk_enabled
+            else []
+        )
+        return nofly_polygons, highrisk_polygons, wx
+
+    wx = get_weather_context()
+    highrisk_polygons = buffer_polygons(NO_FLY_POLYGONS, HIGH_RISK_BASE_BUFFER_M) if high_risk_enabled else []
+    return NO_FLY_POLYGONS, highrisk_polygons, wx
+
+
+def _phase5_adjust_safe_grid_node(
+    node: Tuple[int, int],
+    to_lonlat,
+    nofly_polygons: List[Any],
+    max_ring: int = 8,
+) -> Optional[Tuple[int, int]]:
+    lng, lat = to_lonlat(node)
+    if not is_in_nofly(lng, lat, nofly_polygons):
+        return node
+    best = None
+    best_dist = float("inf")
+    for ring in range(1, max_ring + 1):
+        for dx in range(-ring, ring + 1):
+            for dy in range(-ring, ring + 1):
+                if max(abs(dx), abs(dy)) != ring:
+                    continue
+                cand = (node[0] + dx, node[1] + dy)
+                clng, clat = to_lonlat(cand)
+                if is_in_nofly(clng, clat, nofly_polygons):
+                    continue
+                dist = math.hypot(dx, dy)
+                if dist < best_dist:
+                    best = cand
+                    best_dist = dist
+        if best is not None:
+            return best
+    return None
+
+
+def _phase5_grid_astar(
+    origin_lat: float,
+    origin_lng: float,
+    dest_lat: float,
+    dest_lng: float,
+    alt: float,
+    nofly_polygons: List[Any],
+    highrisk_polygons: List[Any],
+    grid_resolution_m: float,
+    highrisk_multiplier: float,
+    desired_lateral_offset_m: float,
+) -> Optional[Dict[str, Any]]:
+    origin_ref_lng = (origin_lng + dest_lng) / 2.0
+    origin_ref_lat = (origin_lat + dest_lat) / 2.0
+    sx, sy = lonlat_to_local_xy_m(origin_lng, origin_lat, origin_ref_lng, origin_ref_lat)
+    ex, ey = lonlat_to_local_xy_m(dest_lng, dest_lat, origin_ref_lng, origin_ref_lat)
+    route_dx = ex - sx
+    route_dy = ey - sy
+    route_len = max(1.0, math.hypot(route_dx, route_dy))
+    axis = _normalize_2d(route_dx, route_dy)
+    perp = (-axis[1], axis[0])
+
+    grid_m = max(30.0, min(120.0, float(grid_resolution_m)))
+    margin_m = max(600.0, abs(desired_lateral_offset_m) + 450.0, route_len * 0.35)
+    min_x = min(sx, ex) - margin_m
+    max_x = max(sx, ex) + margin_m
+    min_y = min(sy, ey) - margin_m
+    max_y = max(sy, ey) + margin_m
+    nx = max(3, min(180, int(math.ceil((max_x - min_x) / grid_m)) + 1))
+    ny = max(3, min(180, int(math.ceil((max_y - min_y) / grid_m)) + 1))
+
+    def to_node(x_m: float, y_m: float) -> Tuple[int, int]:
+        return (
+            max(0, min(nx - 1, int(round((x_m - min_x) / grid_m)))),
+            max(0, min(ny - 1, int(round((y_m - min_y) / grid_m)))),
+        )
+
+    def to_xy(node: Tuple[int, int]) -> Tuple[float, float]:
+        return min_x + node[0] * grid_m, min_y + node[1] * grid_m
+
+    def to_lonlat(node: Tuple[int, int]) -> Tuple[float, float]:
+        x_m, y_m = to_xy(node)
+        return local_xy_m_to_lonlat(x_m, y_m, origin_ref_lng, origin_ref_lat)
+
+    start = _phase5_adjust_safe_grid_node(to_node(sx, sy), to_lonlat, nofly_polygons)
+    goal = _phase5_adjust_safe_grid_node(to_node(ex, ey), to_lonlat, nofly_polygons)
+    if start is None or goal is None:
+        return None
+
+    neighbors = [
+        (1, 0), (-1, 0), (0, 1), (0, -1),
+        (1, 1), (1, -1), (-1, 1), (-1, -1),
+    ]
+    open_heap: List[Tuple[float, int, Tuple[int, int]]] = []
+    heapq.heappush(open_heap, (0.0, 0, start))
+    came_from: Dict[Tuple[int, int], Tuple[int, int]] = {}
+    g_score = {start: 0.0}
+    closed = set()
+    counter = 0
+    iterations = 0
+    max_iterations = nx * ny
+
+    def heuristic_m(node: Tuple[int, int]) -> float:
+        x_m, y_m = to_xy(node)
+        gx, gy = to_xy(goal)
+        return math.hypot(gx - x_m, gy - y_m)
+
+    def node_cost(node: Tuple[int, int], step_cost_m: float) -> Tuple[float, bool]:
+        lng, lat = to_lonlat(node)
+        if is_in_nofly(lng, lat, nofly_polygons):
+            return float("inf"), False
+        multiplier = 1.0
+        highrisk = False
+        if highrisk_polygons and is_in_highrisk(lng, lat, highrisk_polygons):
+            multiplier = max(1.0, highrisk_multiplier)
+            highrisk = True
+        x_m, y_m = to_xy(node)
+        _, lateral_m = _xy_to_uv(x_m - sx, y_m - sy, axis, perp)
+        lateral_cost = abs(lateral_m - desired_lateral_offset_m) * 0.04
+        return step_cost_m * multiplier + lateral_cost, highrisk
+
+    while open_heap and iterations < max_iterations:
+        iterations += 1
+        _, _, current = heapq.heappop(open_heap)
+        if current in closed:
+            continue
+        if current == goal:
+            break
+        closed.add(current)
+
+        for dx, dy in neighbors:
+            neighbor = (current[0] + dx, current[1] + dy)
+            if not (0 <= neighbor[0] < nx and 0 <= neighbor[1] < ny):
+                continue
+            if neighbor in closed:
+                continue
+            step_cost = grid_m * (math.sqrt(2.0) if dx and dy else 1.0)
+            extra_cost, _ = node_cost(neighbor, step_cost)
+            if math.isinf(extra_cost):
+                continue
+            tentative = g_score[current] + extra_cost
+            if tentative < g_score.get(neighbor, float("inf")):
+                came_from[neighbor] = current
+                g_score[neighbor] = tentative
+                counter += 1
+                heapq.heappush(open_heap, (tentative + heuristic_m(neighbor), counter, neighbor))
+
+    if goal not in came_from and goal != start:
+        return None
+
+    path_nodes = [goal]
+    cur = goal
+    while cur != start:
+        cur = came_from.get(cur)
+        if cur is None:
+            return None
+        path_nodes.append(cur)
+    path_nodes.reverse()
+
+    coords_2d: List[List[float]] = []
+    coords_3d: List[List[float]] = []
+    highrisk_hits = 0
+    for node in path_nodes:
+        lng, lat = to_lonlat(node)
+        coords_2d.append([lng, lat])
+        coords_3d.append([lat, lng, alt])
+        if highrisk_polygons and is_in_highrisk(lng, lat, highrisk_polygons):
+            highrisk_hits += 1
+
+    if coords_2d:
+        coords_2d[0] = [origin_lng, origin_lat]
+        coords_2d[-1] = [dest_lng, dest_lat]
+        coords_3d[0] = [origin_lat, origin_lng, alt]
+        coords_3d[-1] = [dest_lat, dest_lng, alt]
+
+    distance_m = polyline_distance_m(coords_2d)
+    return {
+        "path": coords_3d,
+        "route_2d": coords_2d,
+        "distance_m": distance_m,
+        "highrisk_hits": highrisk_hits,
+        "highrisk_ratio": highrisk_hits / max(1, len(path_nodes)),
+        "grid": {"resolution_m": grid_m, "nx": nx, "ny": ny, "iterations": iterations},
+    }
+
+
+def build_phase5_routes(
+    origin_lat: float,
+    origin_lng: float,
+    dest_lat: float,
+    dest_lng: float,
+    alt: float,
+    grid_resolution_m: float = 50.0,
+    high_risk_penalty: float = 4.0,
+    speed_mps: float = 15.0,
+    alternatives: int = 3,
+    use_dynamic_zones: bool = True,
+) -> Dict[str, Any]:
+    nofly_polygons, highrisk_polygons, wx = _select_phase5_zone_polygons(use_dynamic_zones, high_risk_enabled=True)
+    route_len_m = haversine_m(origin_lng, origin_lat, dest_lng, dest_lat)
+    offset_m = min(350.0, max(120.0, route_len_m * 0.25))
+    variants = [
+        ("balanced", max(3.0, high_risk_penalty), 0.0),
+        ("risk-averse-left", max(4.0, high_risk_penalty * 1.25), offset_m),
+        ("risk-averse-right", max(4.0, high_risk_penalty * 1.25), -offset_m),
+        ("direct-low-penalty", max(1.0, high_risk_penalty * 0.55), 0.0),
+    ]
+
+    routes = []
+    seen = set()
+    for label, multiplier, lateral_offset in variants:
+        candidate = _phase5_grid_astar(
+            origin_lat=origin_lat,
+            origin_lng=origin_lng,
+            dest_lat=dest_lat,
+            dest_lng=dest_lng,
+            alt=alt,
+            nofly_polygons=nofly_polygons,
+            highrisk_polygons=highrisk_polygons,
+            grid_resolution_m=grid_resolution_m,
+            highrisk_multiplier=multiplier,
+            desired_lateral_offset_m=lateral_offset,
+        )
+        if not candidate:
+            continue
+        route_key = path_key(candidate["route_2d"])
+        if route_key in seen:
+            continue
+        seen.add(route_key)
+
+        safety_pts = [SafetyLocation(lat=p[0], lon=p[1], alt=p[2]) for p in candidate["path"]]
+        safety_eval = compute_safety_score(safety_pts, use_dynamic_zones, None, use_live_event=False)
+        distance_km = candidate["distance_m"] / 1000.0
+        eta_s = estimate_eta_s(candidate["distance_m"], speed_mps)
+        routes.append(
+            {
+                "route_id": f"R{len(routes) + 1}",
+                "strategy": label,
+                "path": [[round(p[0], 6), round(p[1], 6), round(p[2], 2)] for p in candidate["path"]],
+                "risk_score": round(100.0 - float(safety_eval["safety_score"]), 2),
+                "safety_score": safety_eval["safety_score"],
+                "weather": wx["warns"][0] if wx["warns"] else "clear",
+                "eta_s": round(eta_s, 2),
+                "eta_min": round(eta_s / 60.0, 2),
+                "distance_km": round(distance_km, 3),
+                "high_risk_zones": int(candidate["highrisk_hits"]),
+                "no_fly_zones": 0,
+                "metadata": {
+                    "high_risk_penalty_multiplier": round(multiplier, 2),
+                    "lateral_offset_m": round(lateral_offset, 2),
+                    "highrisk_ratio": round(candidate["highrisk_ratio"], 4),
+                    "grid": candidate["grid"],
+                    "risk_details": safety_eval["risk_details"],
+                },
+            }
+        )
+        if len(routes) >= max(1, min(3, int(alternatives))):
+            break
+
+    routes.sort(key=lambda r: (float(r["risk_score"]), float(r["distance_km"])))
+    for i, route in enumerate(routes, start=1):
+        route["rank"] = i
+    return {
+        "status": "success" if routes else "failed",
+        "routes": routes,
+        "meta": {
+            "algorithm": "phase5_2d_grid_astar",
+            "grid_resolution_m": max(30.0, min(120.0, float(grid_resolution_m))),
+            "high_risk_cost_policy": "HRZ nodes are passable with cost multiplier 3-5 by default",
+            "no_fly_policy": "NFZ nodes are blocked",
+            "route_count": len(routes),
+            "use_dynamic_zones": use_dynamic_zones,
+            "weather_level": wx["level"],
+        },
+    }
+
+
 def get_p2_scenario_catalog() -> Dict[str, Dict[str, Any]]:
     """Built-in demo scenarios for P2 replay and KPI reporting."""
     return {
@@ -2139,6 +2579,130 @@ def get_safety_score(req: SafetyScoreRequest):
         return {"status": "error", "message": str(e)}
 
 
+def parse_bbox_param(bbox: str) -> Tuple[float, float, float, float]:
+    parts = [p.strip() for p in bbox.split(",") if p.strip()]
+    if len(parts) != 4:
+        raise ValueError("bbox must be min_lat,min_lng,max_lat,max_lng")
+    min_lat, min_lng, max_lat, max_lng = (float(p) for p in parts)
+    if min_lat > max_lat:
+        min_lat, max_lat = max_lat, min_lat
+    if min_lng > max_lng:
+        min_lng, max_lng = max_lng, min_lng
+    if not (-90.0 <= min_lat <= 90.0 and -90.0 <= max_lat <= 90.0):
+        raise ValueError("bbox latitude must be within [-90, 90]")
+    if not (-180.0 <= min_lng <= 180.0 and -180.0 <= max_lng <= 180.0):
+        raise ValueError("bbox longitude must be within [-180, 180]")
+    return min_lat, min_lng, max_lat, max_lng
+
+
+def build_risk_heatmap(
+    bbox: str,
+    resolution: int,
+    alt: float,
+    use_dynamic_zones: bool,
+    weights: Optional[Dict[str, float]],
+    use_live_event: bool,
+) -> Dict[str, Any]:
+    min_lat, min_lng, max_lat, max_lng = parse_bbox_param(bbox)
+    grid_n = max(2, min(40, int(resolution)))
+    cells = []
+    lat_step = (max_lat - min_lat) / grid_n
+    lng_step = (max_lng - min_lng) / grid_n
+
+    for row in range(grid_n):
+        row_cells = []
+        lat0 = min_lat + row * lat_step
+        lat1 = min_lat + (row + 1) * lat_step
+        center_lat = (lat0 + lat1) / 2.0
+        for col in range(grid_n):
+            lng0 = min_lng + col * lng_step
+            lng1 = min_lng + (col + 1) * lng_step
+            center_lng = (lng0 + lng1) / 2.0
+            point = SafetyLocation(lat=center_lat, lon=center_lng, alt=alt)
+            score = compute_safety_score(
+                [point],
+                use_dynamic_zones=use_dynamic_zones,
+                weights_in=weights,
+                use_live_event=use_live_event,
+            )
+            total_risk = float(score["total_risk"])
+            row_cells.append(
+                {
+                    "row": row,
+                    "col": col,
+                    "center": {"lat": round(center_lat, 6), "lng": round(center_lng, 6), "alt": alt},
+                    "bbox": [round(lat0, 6), round(lng0, 6), round(lat1, 6), round(lng1, 6)],
+                    "safety_score": score["safety_score"],
+                    "risk": round(total_risk, 2),
+                    "zone_class": risk_zone_class(total_risk),
+                    "details": score["risk_details"],
+                }
+            )
+        cells.append(row_cells)
+
+    flat = [cell for row in cells for cell in row]
+    high_risk_count = sum(1 for c in flat if c["zone_class"] == "High-Risk Zone")
+    nofly_count = sum(1 for c in flat if c["zone_class"] == "No-Fly Zone")
+    avg_risk = sum(float(c["risk"]) for c in flat) / max(1, len(flat))
+    return {
+        "type": "GridJSON",
+        "bbox": [min_lat, min_lng, max_lat, max_lng],
+        "resolution": grid_n,
+        "alt": alt,
+        "thresholds": {"high_risk": HIGH_RISK_THRESHOLD, "no_fly": NO_FLY_RISK_THRESHOLD},
+        "weights": normalize_weights(weights),
+        "summary": {
+            "cell_count": len(flat),
+            "avg_risk": round(avg_risk, 2),
+            "high_risk_count": high_risk_count,
+            "no_fly_count": nofly_count,
+            "generated_at": utc_now_iso(),
+        },
+        "cells": cells,
+    }
+
+
+@app.get("/api/v1/risk-heatmap")
+def get_risk_heatmap(
+    bbox: str,
+    resolution: int = 10,
+    alt: float = 120.0,
+    use_dynamic_zones: bool = True,
+    use_live_event: bool = False,
+):
+    """Phase 4 grid risk heatmap for planner lookup."""
+    try:
+        data = build_risk_heatmap(
+            bbox=bbox,
+            resolution=resolution,
+            alt=alt,
+            use_dynamic_zones=use_dynamic_zones,
+            weights=None,
+            use_live_event=use_live_event,
+        )
+        return {"status": "success", "data": data}
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
+@app.get("/api/v1/utm/risk-heatmap")
+def get_utm_risk_heatmap(
+    bbox: str,
+    resolution: int = 10,
+    alt: float = 120.0,
+    use_dynamic_zones: bool = True,
+    use_live_event: bool = False,
+):
+    """Prompt-named UTM heatmap endpoint."""
+    return get_risk_heatmap(
+        bbox=bbox,
+        resolution=resolution,
+        alt=alt,
+        use_dynamic_zones=use_dynamic_zones,
+        use_live_event=use_live_event,
+    )
+
+
 @app.get("/api/v1/airspace/status")
 def get_airspace_status():
     """Requirement-aligned endpoint: global airspace summary."""
@@ -2484,4 +3048,3 @@ if __name__ == "__main__":
     import uvicorn
 
     uvicorn.run(app, host="127.0.0.1", port=8000)
-
