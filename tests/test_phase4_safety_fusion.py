@@ -84,3 +84,39 @@ def test_risk_heatmap_grid_contract() -> None:
     assert "risk" in cell
     assert "details" in cell
     assert cell["zone_class"] in {"Normal", "High-Risk Zone", "No-Fly Zone"}
+
+
+def test_heatmap_exports_threshold_zones_as_geojson() -> None:
+    cells = [
+        {
+            "row": 0,
+            "col": 0,
+            "bbox": [22.3, 114.1, 22.301, 114.101],
+            "risk": 75.0,
+            "safety_score": 25.0,
+            "zone_class": "High-Risk Zone",
+        },
+        {
+            "row": 0,
+            "col": 1,
+            "bbox": [22.3, 114.101, 22.301, 114.102],
+            "risk": 95.0,
+            "safety_score": 5.0,
+            "zone_class": "No-Fly Zone",
+        },
+        {
+            "row": 0,
+            "col": 2,
+            "bbox": [22.3, 114.102, 22.301, 114.103],
+            "risk": 20.0,
+            "safety_score": 80.0,
+            "zone_class": "Normal",
+        },
+    ]
+
+    fc = api.heatmap_cells_to_zone_geojson(cells)
+
+    assert fc["type"] == "FeatureCollection"
+    assert len(fc["features"]) == 2
+    assert {f["properties"]["zone_type"] for f in fc["features"]} == {"HRZ", "NFZ"}
+    assert all(f["geometry"]["type"] == "Polygon" for f in fc["features"])

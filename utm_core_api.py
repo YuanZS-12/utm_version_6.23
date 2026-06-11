@@ -2646,6 +2646,7 @@ def build_risk_heatmap(
     high_risk_count = sum(1 for c in flat if c["zone_class"] == "High-Risk Zone")
     nofly_count = sum(1 for c in flat if c["zone_class"] == "No-Fly Zone")
     avg_risk = sum(float(c["risk"]) for c in flat) / max(1, len(flat))
+    zones_geojson = heatmap_cells_to_zone_geojson(flat)
     return {
         "type": "GridJSON",
         "bbox": [min_lat, min_lng, max_lat, max_lng],
@@ -2661,7 +2662,43 @@ def build_risk_heatmap(
             "generated_at": utc_now_iso(),
         },
         "cells": cells,
+        "zones_geojson": zones_geojson,
     }
+
+
+def heatmap_cells_to_zone_geojson(cells: List[Dict[str, Any]]) -> Dict[str, Any]:
+    features = []
+    for cell in cells:
+        zone_class = cell.get("zone_class")
+        if zone_class not in {"High-Risk Zone", "No-Fly Zone"}:
+            continue
+        lat0, lng0, lat1, lng1 = cell["bbox"]
+        features.append(
+            {
+                "type": "Feature",
+                "properties": {
+                    "zone_type": "NFZ" if zone_class == "No-Fly Zone" else "HRZ",
+                    "zone_class": zone_class,
+                    "risk": cell["risk"],
+                    "safety_score": cell["safety_score"],
+                    "row": cell["row"],
+                    "col": cell["col"],
+                },
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [
+                        [
+                            [lng0, lat0],
+                            [lng1, lat0],
+                            [lng1, lat1],
+                            [lng0, lat1],
+                            [lng0, lat0],
+                        ]
+                    ],
+                },
+            }
+        )
+    return {"type": "FeatureCollection", "features": features}
 
 
 @app.get("/api/v1/risk-heatmap")
