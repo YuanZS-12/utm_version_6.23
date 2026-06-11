@@ -274,6 +274,7 @@
                 <button class="btn btn-primary" type="button" id="btn-start-navigation" onclick="startNavigation()">START NAVIGATION / 模拟飞行</button>
                 <button class="btn btn-secondary" type="button" onclick="resetToPlanningView()">RESET VIEW / 返回初始界面</button>
             </div>
+            <button class="btn btn-secondary" type="button" id="btn-load-phase7-route" onclick="loadSelectedRouteFromPhase7()">LOAD 2D ROUTE / 载入二维路线</button>
         </div>
 
         <!-- 智能路由模块 -->
@@ -397,9 +398,22 @@
     <script>
 
         Cesium.Ion.defaultAccessToken = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJqdGkiOiJjMjdmNzhjNS1lOTNmLTQ2ZmYtYjg5Yy04MDA1ZDNhMDM4YzkiLCJpZCI6NDA5MzI2LCJpYXQiOjE3NzQ1MDc0NTl9.DJbcAwLv2JLKJpK02SpiqcXNKmZwBLk00BRsXVmV6zA';
+        function safeStorageGet(key) {
+            try {
+                if (typeof window !== 'undefined' && window.localStorage) return window.localStorage.getItem(key);
+            } catch (_e) {}
+            return null;
+        }
+
+        function safeStorageSet(key, value) {
+            try {
+                if (typeof window !== 'undefined' && window.localStorage) window.localStorage.setItem(key, value);
+            } catch (_e) {}
+        }
+
         const API_BASE = (
             new URLSearchParams(window.location.search).get('apiBase')
-            || localStorage.getItem('utm_api_base')
+            || safeStorageGet('utm_api_base')
             || 'http://127.0.0.1:8000'
         ).replace(/\/+$/, '');
 
@@ -450,6 +464,7 @@
 
         const hkKey = new URLSearchParams(window.location.search).get('hkkey')
             || 'ad5940a63bd344c48b0351ef1c7a905e';
+        const LITE_MODE = new URLSearchParams(window.location.search).get('lite') === '1';
         /** 图一 Open3DHK 文档：实景 photomesh（与 3d.map.gov.hk 一致） */
         const HK_MESH_TILESET = 'https://data.map.gov.hk/api/3d-data/meshmodel/WGS84/tileset.json';
         let hkTilesLoaded = false;
@@ -467,6 +482,7 @@
         let corridorAltMinM = 0;
         let corridorAltMaxM = 0;
         let electronicFenceEntities = [];
+        let phase8GeofenceEntities = [];
         let fenceFeatureHighlights = [];
         let electronicFenceEnabled = true;
         let buildingVolumeEnabled = false;
@@ -517,11 +533,12 @@
             });
         }
 
-        loadHongKong3DTiles().catch(function (err) {
-            console.error('Hong Kong 3D Tiles load failed:', err);
-            document.getElementById('route-status').innerText =
-                '3D实景网格加载失败，已切换为后端建筑体量模型（可继续规划/碰撞避障）';
-            document.getElementById('route-status').style.color = '#ffaa00';
+        (LITE_MODE ? Promise.reject(new Error('lite mode skips external 3D tiles')) : loadHongKong3DTiles()).catch(function (err) {
+            console.error('Hong Kong 3D Tiles load skipped/failed:', err);
+            document.getElementById('route-status').innerText = LITE_MODE
+                ? 'Lite 模式：使用后端建筑体量模型（跳过外部 3D Tiles）'
+                : '3D实景网格加载失败，已切换为后端建筑体量模型（可继续规划/碰撞避障）';
+            document.getElementById('route-status').style.color = LITE_MODE ? '#8fa8d9' : '#ffaa00';
             bootstrapUrbanObstacleFallback().catch(function (e) {
                 console.error('fallback obstacle load failed', e);
             });
@@ -1205,6 +1222,14 @@
                 }
             }
             electronicFenceEntities = [];
+            if (Array.isArray(phase8GeofenceEntities) && phase8GeofenceEntities.length) {
+                for (const e of phase8GeofenceEntities) {
+                    try {
+                        viewer.entities.remove(e);
+                    } catch (_e) {}
+                }
+            }
+            phase8GeofenceEntities = [];
             clearFenceFeatureHighlights();
         }
 
@@ -1696,6 +1721,284 @@
             });
             renderRouteCandidates(currentCandidates);
             if (currentCandidates.length > 0) selectCandidateRoute(0);
+        }
+
+        function phase7PathToLngLatAlt(path) {
+            if (!Array.isArray(path)) return [];
+            return path.map(function (p) {
+                const lat = Number(p && p[0]);
+                const lng = Number(p && p[1]);
+                const alt = Number(p && p[2]);
+                if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+                return [lng, lat, Number.isFinite(alt) ? alt : 120.0];
+            }).filter(Boolean);
+        }
+
+        function buildMotionProfileFromCoords(coords3, speedMps) {
+            const speed = Math.max(4.0, Number(speedMps) || 15.0);
+            let t = 0.0;
+            return coords3.map(function (p, idx) {
+                if (idx > 0) {
+                    const prev = coords3[idx - 1];
+                    t += haversineMeters(prev[0], prev[1], p[0], p[1]) / speed;
+                }
+                const next = coords3[Math.min(coords3.length - 1, idx + 1)];
+                return {
+                    t_s: Number(t.toFixed(2)),
+                    lng: p[0],
+                    lat: p[1],
+                    alt_m: p[2],
+                    speed_mps: speed,
+                    yaw_deg: bearingDegrees(p[0], p[1], next[0], next[1]),
+                };
+            });
+        }
+
+        function riskLevelFromPhase7Route(route) {
+            const risk = Number(route && route.risk_score);
+            if (!Number.isFinite(risk)) return 'Caution';
+            if (risk < 35) return 'Safe';
+            if (risk < 70) return 'Caution';
+            return 'Danger';
+        }
+
+        function buildPhase8PlanFromSelectedRoute(route, geofencePayload) {
+            const coords3 = phase7PathToLngLatAlt(route && route.path);
+            if (coords3.length < 2) throw new Error('Phase 7 route has fewer than two path points');
+            const coords2 = coords3.map(function (p) { return [p[0], p[1]]; });
+            const distanceM = Number(route.distance_km) > 0
+                ? Number(route.distance_km) * 1000.0
+                : coords2.reduce(function (acc, p, i) {
+                    return i === 0 ? acc : acc + haversineMeters(coords2[i - 1][0], coords2[i - 1][1], p[0], p[1]);
+                }, 0);
+            const etaS = Number(route.eta_s) > 0 ? Number(route.eta_s) : distanceM / 15.0;
+            const altitudes = coords3.map(function (p) { return Number(p[2]) || 120.0; });
+            const cruiseAlt = Math.max.apply(null, altitudes);
+            const risk = Number(route.risk_score);
+            const safetyScore = Number(route.safety_score);
+            const candidate = {
+                rank: Number(route.rank) || 1,
+                candidate_id: route.route_id || 'PHASE7-R1',
+                risk_level: riskLevelFromPhase7Route(route),
+                safety_score: Number.isFinite(safetyScore) ? Number(safetyScore.toFixed(2)) : Number((100.0 - (Number.isFinite(risk) ? risk : 50)).toFixed(2)),
+                high_risk_weight: route.metadata && route.metadata.high_risk_penalty_multiplier ? route.metadata.high_risk_penalty_multiplier : 4.0,
+                distance_m: Number(distanceM.toFixed(1)),
+                estimated_flight_time_s: Number(etaS.toFixed(1)),
+                route: { type: 'LineString', coordinates: coords2 },
+                route_3d: { type: 'LineString', coordinates: coords3 },
+            };
+            const motion = buildMotionProfileFromCoords(coords3, 15.0);
+            return {
+                route: {
+                    type: 'FeatureCollection',
+                    features: [{
+                        type: 'Feature',
+                        properties: { route_type: 'phase7_grid_astar', route_id: candidate.candidate_id },
+                        geometry: { type: 'LineString', coordinates: coords2 },
+                    }],
+                },
+                route_3d: {
+                    type: 'FeatureCollection',
+                    features: [{
+                        type: 'Feature',
+                        properties: { route_type: 'phase8_selected_route_simulation', route_id: candidate.candidate_id },
+                        geometry: { type: 'LineString', coordinates: coords3 },
+                    }],
+                },
+                corridor: geofencePayload && geofencePayload.corridor ? geofencePayload.corridor : null,
+                geofences: geofencePayload && geofencePayload.geofences ? geofencePayload.geofences : { type: 'FeatureCollection', features: [] },
+                candidates: [candidate],
+                motion_profile: motion,
+                meta: {
+                    source: 'phase7_selected_route',
+                    algorithm: route.strategy || 'phase5_2d_grid_astar',
+                    effective_cruise_alt_m: cruiseAlt,
+                    vehicle_speed_mps: 15.0,
+                    distance_m: Number(distanceM.toFixed(1)),
+                    estimated_flight_time_s: Number(etaS.toFixed(1)),
+                    weather: route.weather || 'clear',
+                    high_risk_zones: route.high_risk_zones || 0,
+                    no_fly_zones: route.no_fly_zones || 0,
+                },
+            };
+        }
+
+        function extractOuterRingsFromGeoJsonGeometry(geometry) {
+            if (!geometry || !Array.isArray(geometry.coordinates)) return [];
+            if (geometry.type === 'Polygon') return [geometry.coordinates[0]];
+            if (geometry.type === 'MultiPolygon') return geometry.coordinates.map(function (poly) { return poly && poly[0]; }).filter(Boolean);
+            return [];
+        }
+
+        function renderPhase8Geofences(featureCollection) {
+            if (Array.isArray(phase8GeofenceEntities) && phase8GeofenceEntities.length) {
+                for (const e of phase8GeofenceEntities) {
+                    try { viewer.entities.remove(e); } catch (_e) {}
+                }
+            }
+            phase8GeofenceEntities = [];
+            if (!featureCollection || !Array.isArray(featureCollection.features)) return 0;
+            let added = 0;
+            for (const feature of featureCollection.features) {
+                const props = feature.properties || {};
+                const rings = extractOuterRingsFromGeoJsonGeometry(feature.geometry);
+                for (const ring of rings) {
+                    if (!Array.isArray(ring) || ring.length < 4) continue;
+                    const flat = [];
+                    let topAlt = Number(props.top_alt_m || props.building_height_m || 80);
+                    for (const p of ring) {
+                        if (!p || p.length < 2) continue;
+                        flat.push(Number(p[0]), Number(p[1]));
+                        if (p.length >= 3 && Number.isFinite(Number(p[2]))) topAlt = Number(p[2]);
+                    }
+                    if (flat.length < 6) continue;
+                    const ok = props.clearance_ok !== false;
+                    phase8GeofenceEntities.push(viewer.entities.add({
+                        name: props.geofence_id || 'Phase8 Geofence',
+                        polygon: {
+                            hierarchy: new Cesium.PolygonHierarchy(Cesium.Cartesian3.fromDegreesArray(flat)),
+                            height: 0,
+                            extrudedHeight: Math.max(12.0, topAlt),
+                            material: (ok ? Cesium.Color.fromCssColorString('#2de2ff') : Cesium.Color.fromCssColorString('#ff4d6d')).withAlpha(0.16),
+                            outline: true,
+                            outlineColor: ok ? Cesium.Color.fromCssColorString('#66f0ff') : Cesium.Color.fromCssColorString('#ff8aa0'),
+                        },
+                        properties: props,
+                    }));
+                    added += 1;
+                }
+            }
+            return added;
+        }
+
+        async function fetchPhase8GeofencesForRoute(route) {
+            const stored = safeStorageGet('utm_selected_geofences');
+            let storedPayload = null;
+            try {
+                const parsed = stored ? JSON.parse(stored) : null;
+                if (parsed && parsed.type === 'FeatureCollection') storedPayload = { geofences: parsed };
+                else if (Array.isArray(parsed) && parsed.length) storedPayload = { geofences: { type: 'FeatureCollection', features: parsed } };
+            } catch (_e) {}
+
+            try {
+                const payload = await fetchJson('/api/v1/utm/geofence', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        path: route.path,
+                        route_buffer_m: 200,
+                        horizontal_buffer_m: 25,
+                        height_margin_m: 20,
+                        corridor_width_m: 100,
+                    }),
+                });
+                if (payload && payload.status === 'success') return payload;
+            } catch (e) {
+                console.warn('phase8 geofence generation failed, using stored payload if available', e);
+            }
+            return storedPayload || { geofences: { type: 'FeatureCollection', features: [] }, corridor: null, summary: {} };
+        }
+
+        async function loadSelectedRouteFromPhase7() {
+            const statusEl = document.getElementById('route-status');
+            const summaryEl = document.getElementById('route-summary');
+            let route = null;
+            try {
+                const routeParam = new URLSearchParams(window.location.search).get('phase8Route');
+                const raw = routeParam || safeStorageGet('utm_selected_route');
+                route = raw ? JSON.parse(raw) : null;
+            } catch (_e) {
+                route = null;
+            }
+            if (!route || !Array.isArray(route.path) || route.path.length < 2) {
+                if (statusEl) {
+                    statusEl.innerText = '未找到 Phase 7 选中路线，请先在 2D Planner 中规划并点击 SIMULATE FLIGHT';
+                    statusEl.style.color = '#ffaa00';
+                }
+                return false;
+            }
+
+            try {
+                if (statusEl) {
+                    statusEl.innerText = '正在载入 Phase 7 路线并生成 3D 电子围栏...';
+                    statusEl.style.color = '#00ffcc';
+                }
+                const coords3 = phase7PathToLngLatAlt(route.path);
+                const first = coords3[0];
+                const last = coords3[coords3.length - 1];
+                const alt = Number(first[2]) || 120.0;
+                document.getElementById('start-coords').value = `${first[0].toFixed(4)}, ${first[1].toFixed(4)}`;
+                document.getElementById('end-coords').value = `${last[0].toFixed(4)}, ${last[1].toFixed(4)}`;
+                document.getElementById('uav-alt-m').value = String(Math.round(alt));
+                document.getElementById('flight-alt-slider').value = String(Math.round(alt));
+                document.getElementById('flight-alt-label').innerText = `演示高度 ${Math.round(alt)} m`;
+
+                routeInputs = {
+                    start_lng: first[0],
+                    start_lat: first[1],
+                    end_lng: last[0],
+                    end_lat: last[1],
+                    vehicle_alt_m: alt,
+                    corridor_width_m: 100,
+                    high_risk_weight: 4.0,
+                    urban_canopy_height_m: 120,
+                    vertical_clearance_m: 35,
+                    waypoint_spacing_m: 40,
+                    vehicle_speed_mps: 15.0,
+                };
+
+                clearPlanningEntities();
+                clearNavigationEntities();
+                clearElectronicFences();
+                navigationActive = false;
+                const geofencePayload = await fetchPhase8GeofencesForRoute(route);
+                const planPayload = buildPhase8PlanFromSelectedRoute(route, geofencePayload);
+                currentPlanPayload = planPayload;
+                currentCandidates = planPayload.candidates || [];
+                selectedCandidateIndex = 0;
+                updateCorridorConstraintsFromPlan(planPayload);
+                renderPhase8Geofences(planPayload.geofences);
+                renderPlanningScene({ status: 'success', data: planPayload });
+                currentSelectedPath = planPayload.route_3d.features[0].geometry.coordinates;
+                currentMotionProfile = normalizeMotionProfileFromPlan(currentCandidates[0], currentSelectedPath, planPayload.motion_profile, planPayload.meta);
+                syncFlightAltitudeControl(alt, alt);
+                updatePlanningSummary(planPayload, currentCandidates[0]);
+                drawAltitudeChart(currentMotionProfile);
+                renderSafetyScore(await callSafetyScore(currentSelectedPath));
+                document.getElementById('flight-progress').value = '0';
+                setFlightProgress(0);
+                const fenceCount = (planPayload.geofences.features || []).length;
+                if (summaryEl) {
+                    summaryEl.innerHTML = `<strong>Phase 7 选中路线</strong> · ${route.route_id || 'R1'} · ${route.strategy || 'A*'}<br>${formatDistanceMeters(planPayload.meta.distance_m)} · ETA ${formatSeconds(planPayload.meta.estimated_flight_time_s)} · 3D geofence ${fenceCount}`;
+                }
+                if (statusEl) {
+                    statusEl.innerText = `✅ Phase 8 已载入 · ${route.route_id || 'R1'} · 电子围栏 ${fenceCount} 个 · 点击 START NAVIGATION 播放`;
+                    statusEl.style.color = '#00e58a';
+                }
+                if (new URLSearchParams(window.location.search).get('autonav') === '1') {
+                    setTimeout(function () {
+                        startNavigation().catch(function (e) {
+                            console.error('phase8 autonav failed', e);
+                        });
+                    }, 650);
+                }
+                viewer.camera.flyTo({
+                    destination: Cesium.Cartesian3.fromDegrees(first[0] - 0.006, first[1] - 0.006, Math.max(900, alt + 720)),
+                    orientation: {
+                        heading: Cesium.Math.toRadians(bearingDegrees(first[0], first[1], last[0], last[1])),
+                        pitch: Cesium.Math.toRadians(-35),
+                        roll: 0,
+                    },
+                    duration: 0.8,
+                });
+                return true;
+            } catch (e) {
+                if (statusEl) {
+                    statusEl.innerText = `❌ Phase 8 载入失败: ${e && e.message ? e.message : 'unknown error'}`;
+                    statusEl.style.color = '#ff4d6d';
+                }
+                return false;
+            }
         }
 
         function buildTrajectoryFromSamples(samples, altFallback) {
@@ -2516,14 +2819,14 @@
         const sidebarToggleBtn = document.getElementById('sidebar-toggle-btn');
         const uiPanelEl = document.getElementById('ui-panel');
         if (sidebarToggleBtn && uiPanelEl) {
-            const saved = localStorage.getItem('utm_sidebar_collapsed') === '1';
+            const saved = safeStorageGet('utm_sidebar_collapsed') === '1';
             uiPanelEl.classList.toggle('ui-panel-collapsed', saved);
             sidebarToggleBtn.innerText = saved ? '⟩' : '⟨';
             sidebarToggleBtn.addEventListener('click', function () {
                 const nowCollapsed = !uiPanelEl.classList.contains('ui-panel-collapsed');
                 uiPanelEl.classList.toggle('ui-panel-collapsed', nowCollapsed);
                 sidebarToggleBtn.innerText = nowCollapsed ? '⟩' : '⟨';
-                localStorage.setItem('utm_sidebar_collapsed', nowCollapsed ? '1' : '0');
+                safeStorageSet('utm_sidebar_collapsed', nowCollapsed ? '1' : '0');
             });
         }
 
@@ -2572,6 +2875,16 @@
                 rerouteNavigation(nextAlt, { skipCamera: true, suppressChecks: true }).catch(function (_e) {});
             });
         }
+
+        setTimeout(function () {
+            try {
+                if (new URLSearchParams(window.location.search).get('phase8Route') || safeStorageGet('utm_selected_route')) {
+                    loadSelectedRouteFromPhase7().catch(function (e) {
+                        console.error('phase8 auto load failed', e);
+                    });
+                }
+            } catch (_e) {}
+        }, 350);
     </script>
 </body>
 </html>
