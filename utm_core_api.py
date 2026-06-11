@@ -792,6 +792,16 @@ class GeofenceCheckRequest(BaseModel):
     use_dynamic_zones: bool = False
 
 
+class UTMGeofenceRequest(BaseModel):
+    path: List[List[float]]
+    route_buffer_m: float = 200.0
+    horizontal_buffer_m: float = 25.0
+    height_margin_m: float = 20.0
+    required_horizontal_clearance_m: float = 50.0
+    required_vertical_clearance_m: float = 30.0
+    corridor_width_m: float = 100.0
+
+
 class ConflictCheckRequest(BaseModel):
     traj_a: List[TrajectoryPoint]
     traj_b: List[TrajectoryPoint]
@@ -1196,6 +1206,142 @@ def _scene_to_geojson_collection(scene: Dict[str, Any]) -> Dict[str, Any]:
             }
         )
     return {"type": "FeatureCollection", "features": features}
+
+
+def _path_latlngalt_to_lnglat(path: List[List[float]]) -> Tuple[List[List[float]], List[float]]:
+    coords_2d = []
+    alts = []
+    for point in path:
+        if len(point) < 2:
+            continue
+        lat = float(point[0])
+        lng = float(point[1])
+        alt = float(point[2]) if len(point) >= 3 else 120.0
+        coords_2d.append([lng, lat])
+        alts.append(alt)
+    return coords_2d, alts
+
+
+def _polygon_with_altitude(poly: Any, altitude_m: float) -> Dict[str, Any]:
+    geom = mapping(poly)
+
+    def add_alt_to_ring(ring: List[List[float]]) -> List[List[float]]:
+        return [[float(p[0]), float(p[1]), round(float(altitude_m), 2)] for p in ring]
+
+    if geom.get("type") == "Polygon":
+        coords = [add_alt_to_ring(ring) for ring in geom.get("coordinates", [])]
+        return {"type": "Polygon", "coordinates": coords}
+    if geom.get("type") == "MultiPolygon":
+        coords = [[add_alt_to_ring(ring) for ring in poly_coords] for poly_coords in geom.get("coordinates", [])]
+        return {"type": "MultiPolygon", "coordinates": coords}
+    return geom
+
+
+def build_utm_geofences(req: UTMGeofenceRequest) -> Dict[str, Any]:
+    coords_2d, altitudes = _path_latlngalt_to_lnglat(req.path)
+    if len(coords_2d) < 2:
+        return {"status": "error", "message": "path must contain at least two [lat,lng,alt] points"}
+
+    start_lng, start_lat = coords_2d[0]
+    end_lng, end_lat = coords_2d[-1]
+    route_req = RouteRequest(
+        start_lng=start_lng,
+        start_lat=start_lat,
+        end_lng=end_lng,
+        end_lat=end_lat,
+        vehicle_alt_m=altitudes[0] if altitudes else 120.0,
+        corridor_width_m=req.corridor_width_m,
+    )
+    scene = _build_demo_urban_scene(route_req)
+    buildings_fc = _scene_to_geojson_collection(scene)
+    path_line = LineString([(p[0], p[1]) for p in coords_2d])
+    route_buffer_deg = meters_to_degrees(max(1.0, req.route_buffer_m))
+    horizontal_buffer_m = max(15.0, min(30.0, float(req.horizontal_buffer_m)))
+    horizontal_buffer_deg = meters_to_degrees(horizontal_buffer_m)
+    route_alt_min = min(altitudes) if altitudes else 120.0
+    route_alt_max = max(altitudes) if altitudes else 120.0
+
+    features = []
+    clearance_issues = []
+    for feature in buildings_fc.get("features", []):
+        footprint = shape(feature["geometry"])
+        if footprint.distance(path_line) > route_buffer_deg:
+            continue
+        props = dict(feature.get("properties") or {})
+        height_m = float(props.get("height_m") or props.get("z_max_m") or 0.0)
+        top_m = height_m + max(0.0, req.height_margin_m)
+        geofence_poly = footprint.buffer(horizontal_buffer_deg)
+        horizontal_distance_m = max(0.0, geofence_poly.distance(path_line) * 111320.0)
+        vertical_clearance_m = route_alt_min - top_m
+        horizontal_ok = horizontal_distance_m >= req.required_horizontal_clearance_m
+        vertical_ok = vertical_clearance_m >= req.required_vertical_clearance_m
+        geofence_id = f"GF-{len(features) + 1:03d}"
+        if not horizontal_ok or not vertical_ok:
+            clearance_issues.append(
+                {
+                    "geofence_id": geofence_id,
+                    "building_id": props.get("building_id"),
+                    "horizontal_clearance_m": round(horizontal_distance_m, 2),
+                    "vertical_clearance_m": round(vertical_clearance_m, 2),
+                    "horizontal_ok": horizontal_ok,
+                    "vertical_ok": vertical_ok,
+                }
+            )
+        features.append(
+            {
+                "type": "Feature",
+                "properties": {
+                    "geofence_id": geofence_id,
+                    "building_id": props.get("building_id"),
+                    "label": props.get("label"),
+                    "source_kind": props.get("kind", "building"),
+                    "building_height_m": round(height_m, 2),
+                    "top_alt_m": round(top_m, 2),
+                    "height_margin_m": req.height_margin_m,
+                    "horizontal_buffer_m": horizontal_buffer_m,
+                    "required_horizontal_clearance_m": req.required_horizontal_clearance_m,
+                    "required_vertical_clearance_m": req.required_vertical_clearance_m,
+                    "horizontal_clearance_m": round(horizontal_distance_m, 2),
+                    "vertical_clearance_m": round(vertical_clearance_m, 2),
+                    "clearance_ok": horizontal_ok and vertical_ok,
+                },
+                "geometry": _polygon_with_altitude(geofence_poly, top_m),
+            }
+        )
+
+    corridor_half_width_m = max(1.0, req.corridor_width_m / 2.0)
+    corridor_poly = path_line.buffer(meters_to_degrees(corridor_half_width_m))
+    corridor_fc = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "properties": {
+                    "corridor_width_m": req.corridor_width_m,
+                    "alt_min_m": max(0.0, route_alt_min - 8.0),
+                    "alt_max_m": route_alt_max + 8.0,
+                    "path_point_count": len(coords_2d),
+                },
+                "geometry": mapping(corridor_poly),
+            }
+        ],
+    }
+
+    return {
+        "status": "success",
+        "geofences": {"type": "FeatureCollection", "features": features},
+        "corridor": corridor_fc,
+        "summary": {
+            "building_candidates": len(features),
+            "clearance_issue_count": len(clearance_issues),
+            "route_buffer_m": req.route_buffer_m,
+            "horizontal_buffer_m": horizontal_buffer_m,
+            "height_margin_m": req.height_margin_m,
+            "route_alt_min_m": round(route_alt_min, 2),
+            "route_alt_max_m": round(route_alt_max, 2),
+        },
+        "clearance_issues": clearance_issues,
+    }
 
 
 def _node_blocked_3d(
@@ -2523,6 +2669,15 @@ def get_utm_route(
         for route in result["routes"]:
             route.setdefault("geofences", [])
         return result
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
+@app.post("/api/v1/utm/geofence")
+def create_utm_geofence(req: UTMGeofenceRequest):
+    """Phase 6: generate 3D building geofences and a flight corridor for a selected path."""
+    try:
+        return build_utm_geofences(req)
     except Exception as e:
         return {"status": "error", "message": str(e)}
 
