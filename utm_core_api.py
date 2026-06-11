@@ -102,6 +102,7 @@ AISSTREAM_RADIUS_M = float(os.getenv("AISSTREAM_RADIUS_M", "2000"))
 
 CROWD_TRAFFIC_URL = os.getenv("CROWD_TRAFFIC_URL", "https://resource.data.one.gov.hk/td/sm/traffic-data.xml").strip()
 CROWD_INCIDENT_URL = os.getenv("CROWD_INCIDENT_URL", "https://resource.data.one.gov.hk/td/tis/special-traffic-news.xml").strip()
+CROWD_HOLIDAY_ICAL_URL = os.getenv("CROWD_HOLIDAY_ICAL_URL", "").strip()
 CROWD_POLL_S = int(os.getenv("CROWD_POLL_S", "300"))
 CROWD_TIMEOUT_S = float(os.getenv("CROWD_TIMEOUT_S", "5"))
 CROWD_RADIUS_M = float(os.getenv("CROWD_RADIUS_M", "2000"))
@@ -146,6 +147,7 @@ MARITIME_ENGINE = MaritimeRiskEngine(
 CROWD_ENGINE = CrowdDensityEngine(
     traffic_url=CROWD_TRAFFIC_URL,
     incident_url=CROWD_INCIDENT_URL,
+    holiday_ical_url=CROWD_HOLIDAY_ICAL_URL,
     poll_interval_s=CROWD_POLL_S,
     timeout_s=CROWD_TIMEOUT_S,
     radius_m=CROWD_RADIUS_M,

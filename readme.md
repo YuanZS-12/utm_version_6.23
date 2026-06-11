@@ -280,6 +280,7 @@ $$
 - 环境变量：
   - `CROWD_TRAFFIC_URL`：交通速度 XML 数据源
   - `CROWD_INCIDENT_URL`：事故 XML 数据源
+  - `CROWD_HOLIDAY_ICAL_URL`：公众假期 iCal 数据源（可选）
   - `CROWD_POLL_S`：轮询间隔秒数，默认 `300`
   - `CROWD_TIMEOUT_S`：请求超时秒数，默认 `5`
   - `CROWD_RADIUS_M`：风险查询半径（米），默认 `2000`

@@ -3,6 +3,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from datetime import date, datetime
 from typing import Dict, List, Optional, Tuple
 
 import requests
@@ -10,6 +11,7 @@ import requests
 DEFAULT_TRAFFIC_URL = "https://resource.data.one.gov.hk/td/sm/traffic-data.xml"
 DEFAULT_INCIDENT_URL = "https://resource.data.one.gov.hk/td/tis/special-traffic-news.xml"
 DEFAULT_HOLIDAY_ICAL_URL = ""
+HOLIDAY_CROWD_SCORE = 20.0
 
 
 @dataclass
@@ -110,6 +112,26 @@ def _incident_severity(description: str) -> float:
     return 30.0
 
 
+def _today_yyyymmdd() -> str:
+    return date.today().strftime("%Y%m%d")
+
+
+def _parse_ical_date(value: str) -> Optional[str]:
+    raw = value.strip()
+    if not raw:
+        return None
+    if ":" in raw:
+        raw = raw.split(":", 1)[1].strip()
+    if "T" in raw:
+        raw = raw.split("T", 1)[0]
+    for fmt in ("%Y%m%d", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(raw[:10], fmt).strftime("%Y%m%d")
+        except ValueError:
+            continue
+    return None
+
+
 class CrowdDensityEngine:
     def __init__(
         self,
@@ -150,24 +172,36 @@ class CrowdDensityEngine:
         return {
             "traffic_count": float(len(self._traffic)),
             "incident_count": float(len(self._incidents)),
+            "holiday_count": float(len(self._holiday_dates or set())),
             "last_success_ts": self._last_success_ts,
             "last_error": self._last_error,
         }
 
-    def get_risk(self, lat: float, lng: float, radius_m: Optional[float] = None) -> Dict[str, float]:
+    def get_risk(
+        self,
+        lat: float,
+        lng: float,
+        radius_m: Optional[float] = None,
+        date_yyyymmdd: Optional[str] = None,
+    ) -> Dict[str, float]:
         radius_m = float(radius_m or self.radius_m)
         with self._lock:
             traffic = list(self._traffic)
             incidents = list(self._incidents)
+            holiday_dates = set(self._holiday_dates or set())
 
         congestion_score, traffic_meta = self._congestion_score(lat, lng, traffic, radius_m)
         incident_score = self._incident_score(lat, lng, incidents)
+        target_date = date_yyyymmdd or _today_yyyymmdd()
+        holiday_score = HOLIDAY_CROWD_SCORE if target_date in holiday_dates else 0.0
 
-        risk = min(100.0, 0.5 * congestion_score + 0.3 * incident_score)
+        risk = min(100.0, 0.5 * congestion_score + 0.3 * incident_score + 0.2 * holiday_score)
         return {
             "risk_crowd": float(round(risk, 2)),
             "congestion_score": float(round(congestion_score, 2)),
             "incident_score": float(round(incident_score, 2)),
+            "holiday_score": float(round(holiday_score, 2)),
+            "is_holiday": float(1.0 if holiday_score > 0 else 0.0),
             "traffic_point_count": float(len(traffic)),
             "incident_count": float(len(incidents)),
             **traffic_meta,
@@ -185,11 +219,14 @@ class CrowdDensityEngine:
         try:
             traffic_xml = self._fetch_text(self.traffic_url)
             incident_xml = self._fetch_text(self.incident_url)
+            holiday_ical = self._fetch_text(self.holiday_ical_url)
             traffic = self._parse_traffic_xml(traffic_xml) if traffic_xml else []
             incidents = self._parse_incident_xml(incident_xml) if incident_xml else []
+            holidays = self._parse_holiday_ical(holiday_ical) if holiday_ical else self._holiday_dates
             with self._lock:
                 self._traffic = traffic
                 self._incidents = incidents
+                self._holiday_dates = holidays
             self._last_success_ts = time.time()
             self._last_error = None
         except Exception as exc:
@@ -257,6 +294,16 @@ class CrowdDensityEngine:
             )
         return incidents
 
+    def _parse_holiday_ical(self, ical_text: str) -> set:
+        dates = set()
+        for line in ical_text.splitlines():
+            text = line.strip()
+            if text.startswith("DTSTART"):
+                parsed = _parse_ical_date(text)
+                if parsed:
+                    dates.add(parsed)
+        return dates
+
     def _congestion_score(
         self,
         lat: float,
@@ -300,5 +347,4 @@ class CrowdDensityEngine:
                 distance_m = haversine_m(lng, lat, inc.lng, inc.lat)
             total += inc.severity * (1.0 / (1.0 + distance_m / 2000.0))
         return total
-
 
