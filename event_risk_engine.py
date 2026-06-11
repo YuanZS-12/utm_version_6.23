@@ -120,10 +120,22 @@ class EventRiskEngine:
         if self._last_request_ts and now - self._last_request_ts < self.min_interval_s:
             if cached:
                 return cached["data"]
+            self._last_error = "rate_limited"
+            return self._empty_risk()
 
+        self._last_request_ts = now
         data = self._fetch_and_score(lat, lng, radius_km)
         self._cache[key] = {"ts": now, "data": data}
         return data
+
+    def _empty_risk(self) -> Dict[str, float]:
+        return {
+            "risk_event": 0.0,
+            "event_count": 0.0,
+            "max_topic_weight": 0.0,
+            "avg_distance_m": 0.0,
+            "avg_age_h": 0.0,
+        }
 
     def _fetch_and_score(self, lat: float, lng: float, radius_km: float) -> Dict[str, float]:
         events = self._fetch_events(lat, lng, radius_km)
@@ -227,4 +239,3 @@ class EventRiskEngine:
     @staticmethod
     def _cache_key(lat: float, lng: float, radius_km: float) -> str:
         return f"{lat:.3f}:{lng:.3f}:{radius_km:.1f}"
-
