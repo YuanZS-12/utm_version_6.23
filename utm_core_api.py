@@ -2491,6 +2491,42 @@ def corridor_alias(req: RouteRequest):
     return plan_route(req)
 
 
+@app.get("/api/v1/utm/route")
+def get_utm_route(
+    origin_lat: float,
+    origin_lng: float,
+    dest_lat: float,
+    dest_lng: float,
+    alt: float = 120.0,
+    grid_resolution_m: float = 50.0,
+    high_risk_penalty: float = 4.0,
+    speed_mps: float = 15.0,
+    alternatives: int = 3,
+    use_dynamic_zones: bool = True,
+):
+    """Phase 5 UTM route endpoint: 2D grid A* with NFZ obstacles and HRZ penalties."""
+    try:
+        result = build_phase5_routes(
+            origin_lat=origin_lat,
+            origin_lng=origin_lng,
+            dest_lat=dest_lat,
+            dest_lng=dest_lng,
+            alt=alt,
+            grid_resolution_m=grid_resolution_m,
+            high_risk_penalty=high_risk_penalty,
+            speed_mps=speed_mps,
+            alternatives=alternatives,
+            use_dynamic_zones=use_dynamic_zones,
+        )
+        if result["status"] != "success":
+            return {"status": "failed", "message": "No passable A* route found", **result}
+        for route in result["routes"]:
+            route.setdefault("geofences", [])
+        return result
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
 @app.get("/api/v1/urban/buildings")
 def get_urban_buildings(
     start_lng: float = 114.096,
