@@ -82,6 +82,13 @@ class MaritimeRiskEngine:
             "last_error": self._last_error,
         }
 
+    def subscription_payload(self) -> Dict[str, object]:
+        return {
+            "Apikey": self.api_key,
+            "BoundingBoxes": self.bounding_boxes,
+            "FilterMessageTypes": ["PositionReport"],
+        }
+
     def ingest_report(
         self,
         mmsi: int,
@@ -172,11 +179,7 @@ class MaritimeRiskEngine:
             self._last_error = f"websockets not installed: {exc}"
             return
         backoff_s = 1.0
-        payload = {
-            "APIkey": self.api_key,
-            "BoundingBoxes": self.bounding_boxes,
-            "FilterMessageTypes": ["PositionReport"],
-        }
+        payload = self.subscription_payload()
         while not self._stop_event.is_set():
             try:
                 async with websockets.connect(self.ws_url, ping_interval=20, ping_timeout=20) as ws:
