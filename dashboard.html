@@ -1,136 +1,612 @@
-
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
-    <title>KTT-18: LAE UTM Command Center</title>
-    <!-- 引入强大的 3D 地图渲染引擎 -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KTT-18 UTM 2D Route Planner</title>
     <script src="https://unpkg.com/maplibre-gl@3.x/dist/maplibre-gl.js"></script>
-    <link href="https://unpkg.com/maplibre-gl@3.x/dist/maplibre-gl.css" rel="stylesheet" />
+    <link href="https://unpkg.com/maplibre-gl@3.x/dist/maplibre-gl.css" rel="stylesheet">
     <style>
-        body { margin: 0; padding: 0; background-color: #050505; font-family: 'Courier New', Courier, monospace; overflow: hidden; }
+        :root {
+            --panel: rgba(15, 20, 28, 0.92);
+            --panel-strong: rgba(8, 12, 18, 0.96);
+            --border: rgba(255, 255, 255, 0.12);
+            --text: #eef4ff;
+            --muted: #95a3b8;
+            --blue: #1a73e8;
+            --green: #00c781;
+            --amber: #ffb020;
+            --danger: #ff4d6d;
+        }
+
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            overflow: hidden;
+            background: #09111d;
+            color: var(--text);
+            font-family: Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
+        }
+
         #map { width: 100vw; height: 100vh; }
 
-        /* 炫酷的赛博朋克风控制面板 */
-        #ui-panel {
-            position: absolute; top: 20px; left: 20px; z-index: 100;
-            background: rgba(10, 20, 30, 0.85); color: #00ffcc;
-            padding: 20px; border-radius: 8px; width: 320px;
-            box-shadow: 0 0 20px rgba(0, 255, 204, 0.2);
-            border: 1px solid #00ffcc; backdrop-filter: blur(5px);
+        .search-panel {
+            position: absolute;
+            top: 16px;
+            left: 16px;
+            z-index: 10;
+            width: min(430px, calc(100vw - 32px));
+            padding: 14px;
+            background: var(--panel);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            box-shadow: 0 18px 50px rgba(0,0,0,0.34);
+            backdrop-filter: blur(14px);
         }
-        h2 { margin-top: 0; font-size: 1.2rem; text-shadow: 0 0 5px #00ffcc; letter-spacing: 1px;}
-        .data-row { margin-bottom: 15px; border-bottom: 1px dashed rgba(0,255,204,0.3); padding-bottom: 10px;}
-        .label { font-size: 0.8rem; color: #888; display: block; margin-bottom: 5px;}
-        .value { font-size: 1rem; font-weight: bold; }
 
-        /* 危险级别的专属颜色 */
-        .status-low { color: #00ff00; text-shadow: 0 0 10px #00ff00;}
-        .status-high { color: #ff0000; text-shadow: 0 0 10px #ff0000; animation: blink 1s infinite;}
-        @keyframes blink { 0% { opacity: 1; } 50% { opacity: 0.5; } 100% { opacity: 1; } }
+        .brand-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            margin-bottom: 10px;
+        }
+
+        h1 {
+            margin: 0;
+            font-size: 1rem;
+            line-height: 1.25;
+            letter-spacing: 0;
+            font-weight: 760;
+        }
+
+        .status-pill {
+            min-width: 88px;
+            padding: 5px 8px;
+            border: 1px solid rgba(255,255,255,0.12);
+            border-radius: 8px;
+            color: var(--muted);
+            font-size: 0.72rem;
+            text-align: center;
+            white-space: nowrap;
+        }
+
+        .status-pill.online { color: #d8fff0; border-color: rgba(0,199,129,0.35); background: rgba(0,199,129,0.12); }
+        .status-pill.error { color: #ffe2e8; border-color: rgba(255,77,109,0.4); background: rgba(255,77,109,0.14); }
+
+        .field-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 8px;
+        }
+
+        .field { min-width: 0; }
+        .field label {
+            display: block;
+            margin-bottom: 4px;
+            color: var(--muted);
+            font-size: 0.72rem;
+        }
+
+        .field input {
+            width: 100%;
+            height: 36px;
+            border: 1px solid rgba(255,255,255,0.14);
+            border-radius: 6px;
+            background: rgba(0,0,0,0.32);
+            color: var(--text);
+            padding: 0 10px;
+            outline: none;
+            font-size: 0.83rem;
+        }
+
+        .field input:focus { border-color: rgba(26,115,232,0.82); box-shadow: 0 0 0 2px rgba(26,115,232,0.18); }
+
+        .coord-row {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 8px;
+            margin-top: 8px;
+        }
+
+        .action-row {
+            display: grid;
+            grid-template-columns: 1fr 42px;
+            gap: 8px;
+            margin-top: 10px;
+        }
+
+        button {
+            height: 38px;
+            border: 1px solid rgba(255,255,255,0.14);
+            border-radius: 6px;
+            background: rgba(255,255,255,0.06);
+            color: var(--text);
+            font-weight: 720;
+            cursor: pointer;
+        }
+
+        button:hover { background: rgba(255,255,255,0.11); }
+        .primary {
+            background: var(--blue);
+            border-color: rgba(255,255,255,0.10);
+        }
+        .primary:hover { background: #2d82f0; }
+
+        .icon-btn {
+            padding: 0;
+            font-size: 1rem;
+        }
+
+        .bottom-panel {
+            position: absolute;
+            left: 16px;
+            right: 16px;
+            bottom: 16px;
+            z-index: 10;
+            display: grid;
+            grid-template-columns: minmax(260px, 1fr) minmax(360px, 1.35fr) 160px;
+            gap: 12px;
+            padding: 12px;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background: var(--panel-strong);
+            box-shadow: 0 18px 50px rgba(0,0,0,0.36);
+            backdrop-filter: blur(16px);
+        }
+
+        .route-list {
+            display: flex;
+            gap: 8px;
+            overflow-x: auto;
+            padding-bottom: 2px;
+        }
+
+        .route-card {
+            flex: 0 0 138px;
+            min-height: 84px;
+            border-radius: 6px;
+            border: 1px solid rgba(255,255,255,0.12);
+            background: rgba(255,255,255,0.05);
+            padding: 9px;
+            cursor: pointer;
+        }
+
+        .route-card.selected {
+            border-color: rgba(26,115,232,0.9);
+            background: rgba(26,115,232,0.20);
+        }
+
+        .route-card .name { font-weight: 760; font-size: 0.82rem; }
+        .route-card .detail { margin-top: 4px; color: var(--muted); font-size: 0.72rem; line-height: 1.35; }
+
+        .metrics {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 8px;
+        }
+
+        .metric {
+            min-height: 64px;
+            border: 1px solid rgba(255,255,255,0.10);
+            border-radius: 6px;
+            padding: 9px 10px;
+            background: rgba(255,255,255,0.045);
+        }
+
+        .metric .k {
+            display: block;
+            color: var(--muted);
+            font-size: 0.68rem;
+            margin-bottom: 5px;
+        }
+
+        .metric .v {
+            display: block;
+            font-size: 1rem;
+            font-weight: 780;
+            overflow-wrap: anywhere;
+        }
+
+        .simulate {
+            width: 100%;
+            height: 100%;
+            min-height: 84px;
+            background: rgba(0,199,129,0.16);
+            border-color: rgba(0,199,129,0.38);
+            color: #dffff3;
+        }
+
+        .simulate:disabled {
+            cursor: not-allowed;
+            opacity: 0.45;
+        }
+
+        .toast {
+            position: absolute;
+            right: 16px;
+            top: 16px;
+            z-index: 10;
+            max-width: 360px;
+            padding: 10px 12px;
+            border-radius: 8px;
+            background: rgba(8, 12, 18, 0.86);
+            border: 1px solid rgba(255,255,255,0.12);
+            color: #d9e7fb;
+            font-size: 0.78rem;
+            backdrop-filter: blur(14px);
+        }
+
+        .maplibregl-popup-content {
+            background: #101722;
+            color: #ecf4ff;
+            border: 1px solid rgba(255,255,255,0.12);
+            border-radius: 6px;
+            font-family: Inter, Roboto, Arial, sans-serif;
+        }
+
+        @media (max-width: 840px) {
+            .search-panel {
+                top: 10px;
+                left: 10px;
+                width: calc(100vw - 20px);
+                max-height: 45vh;
+                overflow: auto;
+            }
+            .field-grid, .coord-row { grid-template-columns: 1fr; }
+            .bottom-panel {
+                left: 10px;
+                right: 10px;
+                bottom: 10px;
+                grid-template-columns: 1fr;
+                max-height: 42vh;
+                overflow: auto;
+            }
+            .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .simulate { min-height: 46px; }
+            .toast { display: none; }
+        }
     </style>
 </head>
 <body>
-
-    <!-- 左侧悬浮 UI 数据面板 -->
-    <div id="ui-panel">
-        <h2>🛰️ KTT-18 UTM 实时指挥中心</h2>
-        <div class="data-row">
-            <span class="label">SYSTEM STATUS / 系统状态</span>
-            <span class="value" id="sys-status" style="color: yellow;">CONNECTING...</span>
-        </div>
-        <div class="data-row">
-            <span class="label">LIVE RISK LEVEL / 实时飞行风险</span>
-            <span class="value" id="risk-level">--</span>
-        </div>
-        <div class="data-row">
-            <span class="label">REGULATORY BASIS / 执行依据</span>
-            <span class="value" id="reg-basis" style="font-size: 0.75rem; color: #aaa;">--</span>
-        </div>
-        <div class="data-row" style="border-bottom: none;">
-            <span class="label">SYSTEM ACTION / 自动指令</span>
-            <span class="value" id="action-text">--</span>
-        </div>
-    </div>
-
-    <!-- 3D 地图容器 -->
     <div id="map"></div>
 
+    <section class="search-panel" aria-label="Route planner">
+        <div class="brand-row">
+            <h1>KTT-18 UTM 2D Planner</h1>
+            <div id="api-status" class="status-pill">API CHECK</div>
+        </div>
+
+        <div class="field-grid">
+            <div class="field">
+                <label for="origin-search">START</label>
+                <input id="origin-search" list="origin-options" value="Sha Tin Launch Point" autocomplete="off">
+                <datalist id="origin-options"></datalist>
+            </div>
+            <div class="field">
+                <label for="dest-search">END</label>
+                <input id="dest-search" list="dest-options" value="Sha Tin Delivery Point" autocomplete="off">
+                <datalist id="dest-options"></datalist>
+            </div>
+        </div>
+
+        <div class="coord-row">
+            <div class="field">
+                <label for="origin-lat">START LAT</label>
+                <input id="origin-lat" value="22.3700">
+            </div>
+            <div class="field">
+                <label for="origin-lng">START LNG</label>
+                <input id="origin-lng" value="114.1200">
+            </div>
+            <div class="field">
+                <label for="alt-m">ALT M</label>
+                <input id="alt-m" value="120">
+            </div>
+            <div class="field">
+                <label for="dest-lat">END LAT</label>
+                <input id="dest-lat" value="22.3750">
+            </div>
+            <div class="field">
+                <label for="dest-lng">END LNG</label>
+                <input id="dest-lng" value="114.1300">
+            </div>
+            <div class="field">
+                <label for="grid-m">GRID M</label>
+                <input id="grid-m" value="100">
+            </div>
+        </div>
+
+        <div class="action-row">
+            <button id="plan-btn" class="primary" type="button">PLAN ROUTE</button>
+            <button id="locate-btn" class="icon-btn" type="button" title="Use current location">◎</button>
+        </div>
+    </section>
+
+    <div id="toast" class="toast">Ready for 2D route planning.</div>
+
+    <section class="bottom-panel" aria-label="Route details">
+        <div>
+            <div class="route-list" id="route-list">
+                <div class="route-card selected">
+                    <div class="name">No route</div>
+                    <div class="detail">Generate a route to view alternatives.</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="metrics">
+            <div class="metric"><span class="k">RISK</span><span class="v" id="metric-risk">--</span></div>
+            <div class="metric"><span class="k">WEATHER</span><span class="v" id="metric-weather">--</span></div>
+            <div class="metric"><span class="k">ETA</span><span class="v" id="metric-eta">--</span></div>
+            <div class="metric"><span class="k">DISTANCE</span><span class="v" id="metric-distance">--</span></div>
+            <div class="metric"><span class="k">HIGH RISK</span><span class="v" id="metric-hrz">--</span></div>
+            <div class="metric"><span class="k">NO-FLY</span><span class="v" id="metric-nfz">--</span></div>
+        </div>
+
+        <button id="simulate-btn" class="simulate" type="button" disabled>SIMULATE FLIGHT</button>
+    </section>
+
     <script>
-        const map = new maplibregl.Map({
-            container: 'map',
-            style: 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json',
-            center: [114.15, 22.30],
-            zoom: 10.5,
-            pitch: 55,
-            bearing: -15
-        });
+        const API_BASE = (
+            new URLSearchParams(window.location.search).get('apiBase')
+            || localStorage.getItem('utm_api_base')
+            || 'http://127.0.0.1:8000'
+        ).replace(/\/+$/, '');
 
-        map.addControl(new maplibregl.NavigationControl(), 'top-right');
+        const routeColors = ['#1a73e8', '#00c781', '#ffb020'];
+        let map;
+        let markers = [];
+        let currentRoutes = [];
+        let selectedRouteIndex = 0;
 
-        function renderAirspaceSummary(summary) {
-            const riskEl = document.getElementById('risk-level');
-            const regEl = document.getElementById('reg-basis');
-            const actEl = document.getElementById('action-text');
-            const level = summary.overall_risk_level || 'UNKNOWN';
-            const score = summary.risk_score || 0;
-            riskEl.innerText = `${level} (score ${score})`;
-            if (String(level).indexOf('CRITICAL') >= 0) {
-                riskEl.className = 'value status-high';
-                actEl.innerText = '建议暂停飞行任务并启用动态禁飞扩展';
-            } else if (String(level).indexOf('MODERATE') >= 0) {
-                riskEl.className = 'value';
-                riskEl.style.color = '#ffaa00';
-                actEl.innerText = '允许飞行，建议提高安全缓冲与巡检频率';
-            } else {
-                riskEl.className = 'value status-low';
-                actEl.innerText = '空域状态正常，可按计划飞行';
-            }
-            regEl.innerText = `NFZ=${summary.nfz_count} | HRZ=${summary.hrz_count} | warnings=${(summary.active_warnings || []).length}`;
+        function apiUrl(path) {
+            return `${API_BASE}${path.startsWith('/') ? path : `/${path}`}`;
         }
 
-        async function refreshStatus() {
-            const statusEl = document.getElementById('sys-status');
-            try {
-                const res = await fetch('http://127.0.0.1:8000/api/v1/airspace/status');
-                const data = await res.json();
-                if (data.status !== 'success' || !data.summary) throw new Error('invalid airspace payload');
-                statusEl.innerText = 'API ONLINE (实况连接)';
-                statusEl.style.color = '#00ffcc';
-                renderAirspaceSummary(data.summary);
-            } catch (err) {
-                statusEl.innerText = 'API DISCONNECTED (后端断开)';
-                statusEl.className = 'value status-high';
-            }
+        function setToast(message) {
+            document.getElementById('toast').innerText = message;
         }
 
-        async function loadStaticNofly() {
-            try {
-                const zonesRes = await fetch('http://127.0.0.1:8000/api/v1/zones/static');
-                const zonesJson = await zonesRes.json();
-                if (zonesJson.status !== 'success' || !zonesJson.data) return;
-                map.addSource('hk-nofly-zones', { type: 'geojson', data: zonesJson.data });
-                map.addLayer({
-                    id: 'nofly-3d-walls',
-                    type: 'fill-extrusion',
-                    source: 'hk-nofly-zones',
-                    paint: {
-                        'fill-extrusion-color': '#ff0033',
-                        'fill-extrusion-height': 600,
-                        'fill-extrusion-base': 0,
-                        'fill-extrusion-opacity': 0.45
-                    }
+        function setApiStatus(online) {
+            const el = document.getElementById('api-status');
+            el.className = `status-pill ${online ? 'online' : 'error'}`;
+            el.innerText = online ? 'API ONLINE' : 'API OFFLINE';
+        }
+
+        function readNumber(id) {
+            const value = Number(document.getElementById(id).value);
+            if (!Number.isFinite(value)) throw new Error(`${id} is not a number`);
+            return value;
+        }
+
+        function formatEta(seconds) {
+            const s = Math.max(0, Number(seconds) || 0);
+            if (s < 60) return `${Math.round(s)} s`;
+            return `${(s / 60).toFixed(1)} min`;
+        }
+
+        function setMetric(id, value) {
+            document.getElementById(id).innerText = value;
+        }
+
+        function routeToGeoJSON(route) {
+            return {
+                type: 'Feature',
+                properties: { route_id: route.route_id, risk_score: route.risk_score },
+                geometry: {
+                    type: 'LineString',
+                    coordinates: route.path.map((p) => [p[1], p[0], p[2]])
+                }
+            };
+        }
+
+        function clearMarkers() {
+            markers.forEach((marker) => marker.remove());
+            markers = [];
+        }
+
+        function placeMarkers() {
+            clearMarkers();
+            const origin = [readNumber('origin-lng'), readNumber('origin-lat')];
+            const dest = [readNumber('dest-lng'), readNumber('dest-lat')];
+            markers.push(new maplibregl.Marker({ color: '#00c781' }).setLngLat(origin).addTo(map));
+            markers.push(new maplibregl.Marker({ color: '#ff4d6d' }).setLngLat(dest).addTo(map));
+        }
+
+        function ensureRouteSources() {
+            routeColors.forEach((_, idx) => {
+                const sourceId = `route-${idx}`;
+                if (!map.getSource(sourceId)) {
+                    map.addSource(sourceId, { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+                    map.addLayer({
+                        id: sourceId,
+                        type: 'line',
+                        source: sourceId,
+                        layout: { 'line-cap': 'round', 'line-join': 'round' },
+                        paint: {
+                            'line-color': routeColors[idx],
+                            'line-width': idx === selectedRouteIndex ? 7 : 4,
+                            'line-opacity': idx === selectedRouteIndex ? 0.95 : 0.48
+                        }
+                    });
+                    map.on('click', sourceId, () => selectRoute(idx));
+                    map.on('mouseenter', sourceId, () => { map.getCanvas().style.cursor = 'pointer'; });
+                    map.on('mouseleave', sourceId, () => { map.getCanvas().style.cursor = ''; });
+                }
+            });
+        }
+
+        function renderRoutes(routes) {
+            currentRoutes = routes || [];
+            selectedRouteIndex = 0;
+            ensureRouteSources();
+            routeColors.forEach((_, idx) => {
+                const source = map.getSource(`route-${idx}`);
+                const route = currentRoutes[idx];
+                source.setData({
+                    type: 'FeatureCollection',
+                    features: route ? [routeToGeoJSON(route)] : []
                 });
-            } catch (_err) {
-                // Keep legacy dashboard resilient even if static layer load fails.
+            });
+            renderRouteList();
+            selectRoute(0);
+            fitRouteBounds();
+        }
+
+        function renderRouteList() {
+            const el = document.getElementById('route-list');
+            if (!currentRoutes.length) {
+                el.innerHTML = '<div class="route-card selected"><div class="name">No route</div><div class="detail">Generate a route to view alternatives.</div></div>';
+                return;
+            }
+            el.innerHTML = currentRoutes.map((route, idx) => `
+                <div class="route-card ${idx === selectedRouteIndex ? 'selected' : ''}" data-route-index="${idx}">
+                    <div class="name">${route.route_id} · ${route.strategy}</div>
+                    <div class="detail">${route.distance_km} km<br>${formatEta(route.eta_s)} · risk ${route.risk_score}</div>
+                </div>
+            `).join('');
+            el.querySelectorAll('.route-card').forEach((card) => {
+                card.addEventListener('click', () => selectRoute(Number(card.dataset.routeIndex)));
+            });
+        }
+
+        function selectRoute(idx) {
+            if (!currentRoutes[idx]) return;
+            selectedRouteIndex = idx;
+            currentRoutes.forEach((_route, routeIdx) => {
+                const layerId = `route-${routeIdx}`;
+                if (map.getLayer(layerId)) {
+                    map.setPaintProperty(layerId, 'line-width', routeIdx === idx ? 7 : 4);
+                    map.setPaintProperty(layerId, 'line-opacity', routeIdx === idx ? 0.95 : 0.48);
+                }
+            });
+            renderRouteList();
+            const route = currentRoutes[idx];
+            setMetric('metric-risk', `${route.risk_score}/100`);
+            setMetric('metric-weather', route.weather || 'clear');
+            setMetric('metric-eta', formatEta(route.eta_s));
+            setMetric('metric-distance', `${route.distance_km} km`);
+            setMetric('metric-hrz', `${route.high_risk_zones || 0}`);
+            setMetric('metric-nfz', `${route.no_fly_zones || 0}`);
+            document.getElementById('simulate-btn').disabled = false;
+            setToast(`Selected ${route.route_id}: ${route.strategy}`);
+        }
+
+        function fitRouteBounds() {
+            const all = currentRoutes.flatMap((route) => route.path.map((p) => [p[1], p[0]]));
+            if (!all.length) return;
+            const bounds = all.reduce((b, coord) => b.extend(coord), new maplibregl.LngLatBounds(all[0], all[0]));
+            map.fitBounds(bounds, { padding: { top: 140, bottom: 180, left: 80, right: 80 }, maxZoom: 15, duration: 700 });
+        }
+
+        async function planRoute() {
+            try {
+                setToast('Planning route...');
+                placeMarkers();
+                const params = new URLSearchParams({
+                    origin_lat: String(readNumber('origin-lat')),
+                    origin_lng: String(readNumber('origin-lng')),
+                    dest_lat: String(readNumber('dest-lat')),
+                    dest_lng: String(readNumber('dest-lng')),
+                    alt: String(readNumber('alt-m')),
+                    grid_resolution_m: String(readNumber('grid-m')),
+                    alternatives: '3',
+                    use_dynamic_zones: 'true'
+                });
+                const response = await fetch(apiUrl(`/api/v1/utm/route?${params.toString()}`));
+                const payload = await response.json();
+                if (payload.status !== 'success' || !Array.isArray(payload.routes)) {
+                    throw new Error(payload.message || 'No route returned');
+                }
+                setApiStatus(true);
+                renderRoutes(payload.routes);
+                setToast(`Planned ${payload.routes.length} route alternatives.`);
+            } catch (error) {
+                setApiStatus(false);
+                setToast(`Route planning failed: ${error.message}`);
             }
         }
 
-        map.on('load', async () => {
-            await loadStaticNofly();
-            await refreshStatus();
-            setInterval(refreshStatus, 30000);
-        });
+        async function checkApi() {
+            try {
+                const response = await fetch(apiUrl('/api/v1/airspace/status'));
+                const payload = await response.json();
+                setApiStatus(payload.status === 'success');
+            } catch (_error) {
+                setApiStatus(false);
+            }
+        }
+
+        function useCurrentLocation() {
+            if (!navigator.geolocation) {
+                setToast('Geolocation is not available.');
+                return;
+            }
+            navigator.geolocation.getCurrentPosition((pos) => {
+                document.getElementById('origin-lat').value = pos.coords.latitude.toFixed(6);
+                document.getElementById('origin-lng').value = pos.coords.longitude.toFixed(6);
+                document.getElementById('origin-search').value = 'Current Location';
+                map.flyTo({ center: [pos.coords.longitude, pos.coords.latitude], zoom: 14 });
+            }, () => setToast('Could not read current location.'));
+        }
+
+        async function geocode(query, datalistId) {
+            if (!query || query.length < 3 || query === 'Current Location') return;
+            try {
+                const url = `https://nominatim.openstreetmap.org/search?format=json&limit=4&q=${encodeURIComponent(query + ' Hong Kong')}`;
+                const response = await fetch(url, { headers: { Accept: 'application/json' } });
+                const items = await response.json();
+                const datalist = document.getElementById(datalistId);
+                datalist.innerHTML = items.map((item) => `<option value="${item.display_name}" data-lat="${item.lat}" data-lng="${item.lon}"></option>`).join('');
+            } catch (_error) {
+                // Search is optional; coordinate inputs remain authoritative.
+            }
+        }
+
+        function applySelectedPlace(inputId, datalistId, latId, lngId) {
+            const input = document.getElementById(inputId);
+            const datalist = document.getElementById(datalistId);
+            const option = Array.from(datalist.options).find((opt) => opt.value === input.value);
+            if (!option) return;
+            document.getElementById(latId).value = Number(option.dataset.lat).toFixed(6);
+            document.getElementById(lngId).value = Number(option.dataset.lng).toFixed(6);
+        }
+
+        function openSimulation() {
+            const route = currentRoutes[selectedRouteIndex];
+            if (!route) return;
+            localStorage.setItem('utm_selected_route', JSON.stringify(route));
+            localStorage.setItem('utm_selected_geofences', JSON.stringify(route.geofences || []));
+            window.location.href = 'cesium_dashboard.html';
+        }
+
+        function initializeMap() {
+            map = new maplibregl.Map({
+                container: 'map',
+                style: 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json',
+                center: [114.105, 22.305],
+                zoom: 13,
+                pitch: 0,
+                bearing: 0
+            });
+            map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
+            map.on('load', () => {
+                ensureRouteSources();
+                placeMarkers();
+                checkApi();
+            });
+        }
+
+        document.getElementById('plan-btn').addEventListener('click', planRoute);
+        document.getElementById('locate-btn').addEventListener('click', useCurrentLocation);
+        document.getElementById('simulate-btn').addEventListener('click', openSimulation);
+        document.getElementById('origin-search').addEventListener('input', (e) => geocode(e.target.value, 'origin-options'));
+        document.getElementById('dest-search').addEventListener('input', (e) => geocode(e.target.value, 'dest-options'));
+        document.getElementById('origin-search').addEventListener('change', () => applySelectedPlace('origin-search', 'origin-options', 'origin-lat', 'origin-lng'));
+        document.getElementById('dest-search').addEventListener('change', () => applySelectedPlace('dest-search', 'dest-options', 'dest-lat', 'dest-lng'));
+
+        initializeMap();
     </script>
 </body>
 </html>
