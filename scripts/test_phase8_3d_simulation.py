@@ -41,6 +41,11 @@ def main() -> int:
         "getBuildingGeofenceRiskAt",
         "countRouteBuildingGeofenceIntersections",
         "BUILDING GEOFENCE RISK",
+        "btn-pause-navigation",
+        "toggleNavigationPause",
+        "navigationPaused",
+        "RESUME / 继续",
+        "走廊和 geofence 保持显示",
     ]
     missing = [token for token in required if token not in html]
     if missing:

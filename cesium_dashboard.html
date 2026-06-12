@@ -272,6 +272,7 @@
             <canvas id="altitude-chart" width="340" height="124" aria-label="高度曲线"></canvas>
             <div class="action-row">
                 <button class="btn btn-primary" type="button" id="btn-start-navigation" onclick="startNavigation()" disabled title="请先载入或生成路线">START NAVIGATION / 模拟飞行</button>
+                <button class="btn btn-secondary" type="button" id="btn-pause-navigation" onclick="toggleNavigationPause()" disabled title="导航运行后可暂停">PAUSE / 暂停</button>
                 <button class="btn btn-secondary" type="button" onclick="resetToPlanningView()">RESET VIEW / 返回初始界面</button>
             </div>
             <button class="btn btn-secondary" type="button" id="btn-load-phase7-route" onclick="loadSelectedRouteFromPhase7()">LOAD 2D ROUTE / 载入二维路线</button>
@@ -501,6 +502,7 @@
         let urbanObstacleIndex = [];
         let routeInputs = null;
         let navigationActive = false;
+        let navigationPaused = false;
         let lastUavSample = null;
         let navigationRerouteInFlight = false;
         let navigationRerouteSeq = 0;
@@ -1466,6 +1468,29 @@
             });
         }
 
+        function setPauseButtonState(enabled, paused) {
+            const pauseBtn = document.getElementById('btn-pause-navigation');
+            if (!pauseBtn) return;
+            pauseBtn.disabled = !enabled;
+            pauseBtn.innerText = paused ? 'RESUME / 继续' : 'PAUSE / 暂停';
+            pauseBtn.title = enabled ? (paused ? '继续模拟飞行' : '暂停模拟飞行') : '导航运行后可暂停';
+        }
+
+        function toggleNavigationPause() {
+            if (!navigationActive) return;
+            navigationPaused = !navigationPaused;
+            viewer.clock.shouldAnimate = !navigationPaused;
+            setPauseButtonState(true, navigationPaused);
+            const statusEl = document.getElementById('route-status');
+            if (navigationPaused) {
+                statusEl.innerText = '⏸ 模拟飞行已暂停 · 走廊和 geofence 保持显示';
+                statusEl.style.color = '#ffaa00';
+            } else {
+                statusEl.innerText = '▶ 模拟飞行继续';
+                statusEl.style.color = '#00e58a';
+            }
+        }
+
         function clearNavigationEntities() {
             if (uavEntity) { viewer.entities.remove(uavEntity); uavEntity = null; }
             if (evtolEntity) { viewer.entities.remove(evtolEntity); evtolEntity = null; }
@@ -1530,6 +1555,7 @@
         function resetToPlanningView() {
             setWorkflowMode('planning');
             navigationActive = false;
+            navigationPaused = false;
             navigationRerouteInFlight = false;
             lastUavSample = null;
             if (navigationPlanAbortController) {
@@ -1544,6 +1570,7 @@
             if (uavAnimTimer) { clearInterval(uavAnimTimer); uavAnimTimer = null; }
             if (evtolAnimTimer) { clearInterval(evtolAnimTimer); evtolAnimTimer = null; }
             setNavigationButtonsReady(Boolean(currentPlanPayload && currentCandidates.length));
+            setPauseButtonState(false, false);
             viewer.scene.morphTo3D(0.5);
             viewer.camera.flyTo({
                 destination: Cesium.Cartesian3.fromDegrees(INITIAL_OVERVIEW.lng, INITIAL_OVERVIEW.lat, INITIAL_OVERVIEW.height),
@@ -2157,7 +2184,9 @@
             clearNavigationEntities();
             setWorkflowMode('navigation');
             navigationActive = true;
+            navigationPaused = false;
             setNavigationButtonsReady(false, '导航运行中');
+            setPauseButtonState(true, false);
             navigationLastRerouteCheckAtS = -9999;
             lastUavSample = null;
             navManualLateralOffsetM = 0;
@@ -2346,8 +2375,10 @@
                     viewer.clock.shouldAnimate = false;
                     viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
                     navigationActive = false;
+                    navigationPaused = false;
                     navigationRerouteInFlight = false;
                     setNavigationButtonsReady(true);
+                    setPauseButtonState(false, false);
                     document.getElementById('route-status').innerText = '✅ 导航完成';
                     document.getElementById('route-status').style.color = '#00e58a';
                 }

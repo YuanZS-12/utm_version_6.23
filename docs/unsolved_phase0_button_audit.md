@@ -24,6 +24,7 @@ This audit records the current 2D/3D button inventory from `unsolved.docx` befor
 | `Show buildings` toggle | Bound and functional for fallback building volumes. | Pending fuller Phase 5 audit. | Shows/hides backend building volume layer when active. |
 | `Details` safety button | Bound and functional. | No code change needed yet. | Expands/collapses safety score details. |
 | `START NAVIGATION` | Was clickable before a route existed, relying on a warning after click. | Fixed in current pass; corridor lifecycle still pending Phase 6-8. | Disabled until a route is loaded/generated, disabled during navigation, then starts 3D navigation with aircraft/HUD. |
+| `PAUSE / RESUME` | Missing before the current pass. | Fixed in current pass. | Enabled only during navigation; pauses/resumes Cesium clock while keeping route, air corridor, and geofence visible. |
 | `RESET VIEW` | Bound and functional, but reset behavior needs corridor/geofence consistency review. | Pending Phase 8 fixes. | Returns to planning view and resets navigation state. |
 | `LOAD 2D ROUTE` | Had no loading state during geofence generation. | Fixed in current pass. | Disables while loading, shows loading text, then enables navigation when the selected 2D route is ready. |
 | `GENERATE ROUTE` | Had limited loading/duplicate-click protection. | Fixed in current pass. | Disables while planning, shows loading text, renders candidates, and enables navigation only after success. |
