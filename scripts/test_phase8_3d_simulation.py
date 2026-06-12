@@ -29,6 +29,10 @@ def main() -> int:
         "parseStored2DMapState",
         "utm_2d_map_state",
         "STORED_2D_MAP_STATE",
+        "setNavigationButtonsReady",
+        "GENERATING ROUTE...",
+        "LOADING 2D ROUTE...",
+        "导航运行中",
     ]
     missing = [token for token in required if token not in html]
     if missing:

@@ -271,7 +271,7 @@
             </div>
             <canvas id="altitude-chart" width="340" height="124" aria-label="高度曲线"></canvas>
             <div class="action-row">
-                <button class="btn btn-primary" type="button" id="btn-start-navigation" onclick="startNavigation()">START NAVIGATION / 模拟飞行</button>
+                <button class="btn btn-primary" type="button" id="btn-start-navigation" onclick="startNavigation()" disabled title="请先载入或生成路线">START NAVIGATION / 模拟飞行</button>
                 <button class="btn btn-secondary" type="button" onclick="resetToPlanningView()">RESET VIEW / 返回初始界面</button>
             </div>
             <button class="btn btn-secondary" type="button" id="btn-load-phase7-route" onclick="loadSelectedRouteFromPhase7()">LOAD 2D ROUTE / 载入二维路线</button>
@@ -346,7 +346,7 @@
         </div>
 
         <button class="btn btn-primary" onclick="generateRoute()">GENERATE ROUTE 🚀</button>
-        <button type="button" class="btn btn-secondary" id="btn-play-flight" onclick="startNavigation()" title="需先成功规划路径">播放穿梭动画 / Flight demo</button>
+        <button type="button" class="btn btn-secondary" id="btn-play-flight" onclick="startNavigation()" disabled title="请先载入或生成路线">播放穿梭动画 / Flight demo</button>
         <div id="route-status">Waiting for input...</div>
         <div id="conflict-status">UAM CONFLICT: --</div>
         <div class="section-title">🕒 FLIGHT TIMELINE / 回放时间轴</div>
@@ -1453,6 +1453,17 @@
             planningRouteEntities = [];
         }
 
+        function setNavigationButtonsReady(isReady, titleText) {
+            const startBtn = document.getElementById('btn-start-navigation');
+            const playBtn = document.getElementById('btn-play-flight');
+            const title = titleText || (isReady ? '开始 3D 模拟飞行' : '请先载入或生成路线');
+            [startBtn, playBtn].forEach(function (btn) {
+                if (!btn) return;
+                btn.disabled = !isReady;
+                btn.title = title;
+            });
+        }
+
         function clearNavigationEntities() {
             if (uavEntity) { viewer.entities.remove(uavEntity); uavEntity = null; }
             if (evtolEntity) { viewer.entities.remove(evtolEntity); evtolEntity = null; }
@@ -1497,6 +1508,7 @@
             if (navHudTimer) { clearInterval(navHudTimer); navHudTimer = null; }
             if (uavAnimTimer) { clearInterval(uavAnimTimer); uavAnimTimer = null; }
             if (evtolAnimTimer) { clearInterval(evtolAnimTimer); evtolAnimTimer = null; }
+            setNavigationButtonsReady(Boolean(currentPlanPayload && currentCandidates.length));
             viewer.scene.morphTo3D(0.5);
             viewer.camera.flyTo({
                 destination: Cesium.Cartesian3.fromDegrees(INITIAL_OVERVIEW.lng, INITIAL_OVERVIEW.lat, INITIAL_OVERVIEW.height),
@@ -1723,6 +1735,7 @@
             currentMotionProfile = normalizeMotionProfileFromPlan(candidate, route3d, currentPlanPayload.motion_profile || [], currentPlanPayload.meta || {});
             updatePlanningSummary(currentPlanPayload, candidate);
             renderRouteCandidates(currentCandidates);
+            setNavigationButtonsReady(true);
             if (selectedRouteEntity) { viewer.entities.remove(selectedRouteEntity); selectedRouteEntity = null; }
             selectedRouteEntity = viewer.entities.add({
                 name: `Selected Route ${candidate.candidate_id}`,
@@ -1762,6 +1775,7 @@
             });
             renderRouteCandidates(currentCandidates);
             if (currentCandidates.length > 0) selectCandidateRoute(0);
+            setNavigationButtonsReady(currentCandidates.length > 0);
         }
 
         function phase7PathToLngLatAlt(path) {
@@ -1943,6 +1957,7 @@
         async function loadSelectedRouteFromPhase7() {
             const statusEl = document.getElementById('route-status');
             const summaryEl = document.getElementById('route-summary');
+            const loadBtn = document.getElementById('btn-load-phase7-route');
             let route = null;
             try {
                 const routeParam = new URLSearchParams(window.location.search).get('phase8Route');
@@ -1960,6 +1975,11 @@
             }
 
             try {
+                if (loadBtn) {
+                    loadBtn.disabled = true;
+                    loadBtn.innerText = 'LOADING 2D ROUTE...';
+                }
+                setNavigationButtonsReady(false, '路线载入中');
                 if (statusEl) {
                     statusEl.innerText = '正在载入 Phase 7 路线并生成 3D 电子围栏...';
                     statusEl.style.color = '#00ffcc';
@@ -2016,6 +2036,7 @@
                     statusEl.innerText = `✅ Phase 8 已载入 · ${route.route_id || 'R1'} · 电子围栏 ${fenceCount} 个 · 点击 START NAVIGATION 播放`;
                     statusEl.style.color = '#00e58a';
                 }
+                setNavigationButtonsReady(true);
                 if (new URLSearchParams(window.location.search).get('autonav') === '1') {
                     setTimeout(function () {
                         startNavigation().catch(function (e) {
@@ -2038,7 +2059,13 @@
                     statusEl.innerText = `❌ Phase 8 载入失败: ${e && e.message ? e.message : 'unknown error'}`;
                     statusEl.style.color = '#ff4d6d';
                 }
+                setNavigationButtonsReady(false);
                 return false;
+            } finally {
+                if (loadBtn) {
+                    loadBtn.disabled = false;
+                    loadBtn.innerText = 'LOAD 2D ROUTE / 载入二维路线';
+                }
             }
         }
 
@@ -2057,6 +2084,7 @@
             clearNavigationEntities();
             setWorkflowMode('navigation');
             navigationActive = true;
+            setNavigationButtonsReady(false, '导航运行中');
             navigationLastRerouteCheckAtS = -9999;
             lastUavSample = null;
             navManualLateralOffsetM = 0;
@@ -2235,6 +2263,7 @@
                     viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
                     navigationActive = false;
                     navigationRerouteInFlight = false;
+                    setNavigationButtonsReady(true);
                     document.getElementById('route-status').innerText = '✅ 导航完成';
                     document.getElementById('route-status').style.color = '#00e58a';
                 }
@@ -2587,6 +2616,7 @@
         }
 
         async function generateRoute() {
+            const generateBtn = document.querySelector('button[onclick="generateRoute()"]');
             const startVal = document.getElementById('start-coords').value.split(',');
             const endVal = document.getElementById('end-coords').value.split(',');
 
@@ -2650,6 +2680,11 @@
             navigationActive = false;
             navigationRerouteInFlight = false;
             navigationLastRerouteCheckAtS = -9999;
+            setNavigationButtonsReady(false, '正在生成路线');
+            if (generateBtn) {
+                generateBtn.disabled = true;
+                generateBtn.innerText = 'GENERATING ROUTE...';
+            }
             statusEl.innerText = "⏳ 正在计算 2D 规划视图与 3D 城市峡谷航线...";
             statusEl.style.color = "#00ffcc";
             conflictEl.innerText = "UAM CONFLICT: waiting for navigation";
@@ -2672,12 +2707,14 @@
                     statusEl.innerText = "❌ 寻路失败: " + json.message;
                     statusEl.style.color = "#ff0033";
                     renderRouteCandidates([]);
+                    setNavigationButtonsReady(false);
                     return;
                 }
                 if (json.status !== 'success' || !json.data) {
                     statusEl.innerText = `❌ 后端返回异常: ${json.message || JSON.stringify(json)}`;
                     statusEl.style.color = "#ff0033";
                     renderRouteCandidates([]);
+                    setNavigationButtonsReady(false);
                     return;
                 }
 
@@ -2738,6 +2775,7 @@
                 statusEl.style.color = "#00e58a";
                 conflictEl.innerText = "UAM CONFLICT: ready";
                 conflictEl.style.color = "#ffaa00";
+                setNavigationButtonsReady(currentCandidates.length > 0);
                 renderSafetyScore(await callSafetyScore(coords3));
                 renderRouteCandidates(currentCandidates);
 
@@ -2750,6 +2788,12 @@
                 statusEl.style.color = "#ff0033";
                 renderSafetyScore(null);
                 renderRouteCandidates([]);
+                setNavigationButtonsReady(false);
+            } finally {
+                if (generateBtn) {
+                    generateBtn.disabled = false;
+                    generateBtn.innerText = 'GENERATE ROUTE 🚀';
+                }
             }
         }
 

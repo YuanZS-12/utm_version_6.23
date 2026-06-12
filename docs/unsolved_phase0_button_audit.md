@@ -23,11 +23,11 @@ This audit records the current 2D/3D button inventory from `unsolved.docx` befor
 | `Show fence` toggle | Bound and functional, but corridor/geofence lifecycle still needs deeper review. | Pending Phase 6-8 fixes. | Shows/hides electronic/geofence entities consistently. |
 | `Show buildings` toggle | Bound and functional for fallback building volumes. | Pending fuller Phase 5 audit. | Shows/hides backend building volume layer when active. |
 | `Details` safety button | Bound and functional. | No code change needed yet. | Expands/collapses safety score details. |
-| `START NAVIGATION` | Bound and functional when a route is loaded, but corridor/geofence lifecycle needs improvement. | Pending Phase 6-8 fixes. | Starts 3D navigation with route, aircraft, HUD, corridor, and geofence visible. |
+| `START NAVIGATION` | Was clickable before a route existed, relying on a warning after click. | Fixed in current pass; corridor lifecycle still pending Phase 6-8. | Disabled until a route is loaded/generated, disabled during navigation, then starts 3D navigation with aircraft/HUD. |
 | `RESET VIEW` | Bound and functional, but reset behavior needs corridor/geofence consistency review. | Pending Phase 8 fixes. | Returns to planning view and resets navigation state. |
-| `LOAD 2D ROUTE` | Bound and functional after Phase 8 bridge. | Pending fuller Phase 5 audit. | Loads the selected 2D route from storage or URL route payload. |
-| `GENERATE ROUTE` | Bound and functional for 3D route planning. | Pending fuller Phase 5 audit. | Calls backend route planner, renders candidates, route, safety score, and geofence/corridor data. |
-| `Flight demo` | Bound to `startNavigation`, but duplicates `START NAVIGATION`. | Pending Phase 5 decision. | Either remains as an alias with clear disabled state, or is removed/disabled if redundant. |
+| `LOAD 2D ROUTE` | Had no loading state during geofence generation. | Fixed in current pass. | Disables while loading, shows loading text, then enables navigation when the selected 2D route is ready. |
+| `GENERATE ROUTE` | Had limited loading/duplicate-click protection. | Fixed in current pass. | Disables while planning, shows loading text, renders candidates, and enables navigation only after success. |
+| `Flight demo` | Bound to `startNavigation`, but duplicated `START NAVIGATION` without initial disabled state. | Fixed in current pass as a deliberate alias. | Disabled until a route is ready, then acts as a secondary start-navigation button. |
 | Route candidate `SELECT` buttons | Generated dynamically and bound through inline handler. | Pending fuller Phase 5 audit. | Selects the requested candidate route and updates route preview/metrics. |
 | Building info close `×` | Bound and functional. | No code change needed yet. | Hides the building info panel and clears feature highlight. |
 
