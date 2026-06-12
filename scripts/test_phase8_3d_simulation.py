@@ -33,6 +33,10 @@ def main() -> int:
         "GENERATING ROUTE...",
         "LOADING 2D ROUTE...",
         "导航运行中",
+        "createAirCorridorEntity",
+        "Air Corridor",
+        "Cesium.CornerType.ROUNDED",
+        "extrudedHeight",
     ]
     missing = [token for token in required if token not in html]
     if missing:

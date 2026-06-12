@@ -1475,6 +1475,39 @@
             if (evtolAnimTimer) { clearInterval(evtolAnimTimer); evtolAnimTimer = null; }
         }
 
+        function createAirCorridorEntity(routeCoords3) {
+            if (!Array.isArray(routeCoords3) || routeCoords3.length < 2) return null;
+            const flat = [];
+            const alts = [];
+            for (const p of routeCoords3) {
+                if (!p || p.length < 2) continue;
+                const lng = Number(p[0]);
+                const lat = Number(p[1]);
+                const alt = Number(p[2] || getPlannedCruiseAltitudeM());
+                if (!Number.isFinite(lng) || !Number.isFinite(lat)) continue;
+                flat.push(lng, lat);
+                if (Number.isFinite(alt)) alts.push(alt);
+            }
+            if (flat.length < 4) return null;
+            const corridorWidthM = Math.max(20.0, Number(routeInputs?.corridor_width_m || document.getElementById('uav-width-m')?.value || 80));
+            const minAlt = alts.length ? Math.min.apply(null, alts) : getPlannedCruiseAltitudeM();
+            const maxAlt = alts.length ? Math.max.apply(null, alts) : minAlt;
+            const halfHeightM = Math.max(12.0, Number(routeInputs?.vertical_clearance_m || 35) * 0.45);
+            return viewer.entities.add({
+                name: 'Air Corridor',
+                corridor: {
+                    positions: Cesium.Cartesian3.fromDegreesArray(flat),
+                    width: corridorWidthM,
+                    height: Math.max(0, minAlt - halfHeightM),
+                    extrudedHeight: maxAlt + halfHeightM,
+                    cornerType: Cesium.CornerType.ROUNDED,
+                    material: Cesium.Color.fromCssColorString('#2de2ff').withAlpha(0.18),
+                    outline: true,
+                    outlineColor: Cesium.Color.fromCssColorString('#7df7ff').withAlpha(0.78),
+                }
+            });
+        }
+
         function setWorkflowMode(mode) {
             navigationMode = mode;
             const badge = document.getElementById('workflow-mode-text');
@@ -2143,8 +2176,7 @@
                     label: { text: 'eVTOL', font: '14pt sans-serif', verticalOrigin: Cesium.VerticalOrigin.BOTTOM, pixelOffset: new Cesium.Cartesian2(0, -15) }
                 });
             }
-            // Navigation corridor visualization is kept clean (electronic fences already show building envelopes).
-            uavCorridorEntity = null;
+            uavCorridorEntity = createAirCorridorEntity(route);
             viewer.trackedEntity = undefined;
             viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
             viewer.clock.startTime = Cesium.JulianDate.clone(startTime);

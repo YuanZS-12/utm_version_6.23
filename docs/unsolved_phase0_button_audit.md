@@ -37,3 +37,10 @@ This audit records the current 2D/3D button inventory from `unsolved.docx` befor
 | --- | --- | --- | --- |
 | 2D map | Defaulted to a narrow route area and did not restrict dragging/zooming to Hong Kong. | Fixed in current pass. | Uses Hong Kong center, `maxBounds`, `minZoom`, and `maxZoom`. |
 | 3D map | Had a Hong Kong rectangle but used a narrower/custom rectangle and lacked explicit height limits. | Fixed in current pass. | Uses the requested Hong Kong bounding box and camera min/max height correction. |
+
+## 3D Simulation Layer Lifecycle
+
+| Layer | Current issue | Fix status | Expected behavior |
+| --- | --- | --- | --- |
+| Air corridor | `uavCorridorEntity` existed but navigation deliberately left it empty, so simulated flight had no visible air corridor. | Fixed in current pass. | `START NAVIGATION` creates a semi-transparent cyan corridor with route width and vertical extrusion; reset/route switch clears it through existing navigation cleanup. |
+| Building geofence | Existing Phase 8 bridge can render Phase 6 geofences, but route switching and live position risk messaging still need deeper lifecycle review. | Pending Phase 7-8 fixes. | Geofence remains visually distinct from 2D no-fly zones and air corridor. |
