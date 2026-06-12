@@ -14,7 +14,23 @@ def main() -> int:
         "metric-eta",
         "metric-distance",
         "simulate-btn",
+        "view3d-btn",
         "geofences",
+        "HONG_KONG_BOUNDS",
+        "maxBounds",
+        "minZoom",
+        "maxZoom",
+        "isWithinHongKong",
+        "PLANNING...",
+        "safeStorageSet",
+        "utm_2d_map_state",
+        "open3DView",
+        "toggle-nofly-btn",
+        "/api/v1/zones/dynamic",
+        "nofly-fill",
+        "nofly-outline",
+        "No-fly zones",
+        "noFlyZonesVisible",
     ]
     missing = [token for token in required if token not in html]
     if missing:

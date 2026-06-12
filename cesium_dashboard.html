@@ -436,12 +436,38 @@
             return payload;
         }
 
+        function parseStored2DMapState() {
+            try {
+                const raw = safeStorageGet('utm_2d_map_state');
+                if (!raw) return null;
+                const state = JSON.parse(raw);
+                const center = Array.isArray(state.center) ? state.center : null;
+                const lng = center ? Number(center[0]) : NaN;
+                const lat = center ? Number(center[1]) : NaN;
+                if (!Number.isFinite(lng) || !Number.isFinite(lat)) return null;
+                if (lng < 113.8 || lng > 114.5 || lat < 22.1 || lat > 22.6) return null;
+                return {
+                    center: [lng, lat],
+                    zoom: Number(state.zoom),
+                    selectedRouteIndex: Number(state.selectedRouteIndex),
+                    showNoFlyZones: state.showNoFlyZones !== false
+                };
+            } catch (_e) {
+                return null;
+            }
+        }
+
         /** 香港岛及周边大致范围：限制地球与相机，减少无关区域瓦片请求（data.map.gov.hk 3D Tiles） */
-        const HK_RECT = Cesium.Rectangle.fromDegrees(113.79, 22.11, 114.45, 22.59);
+        const HK_RECT = Cesium.Rectangle.fromDegrees(113.8, 22.1, 114.5, 22.6);
+        const HK_CAMERA_MIN_HEIGHT_M = 120.0;
+        const HK_CAMERA_MAX_HEIGHT_M = 18000.0;
+        const STORED_2D_MAP_STATE = parseStored2DMapState();
         const INITIAL_OVERVIEW = {
-            lng: 114.165,
-            lat: 22.285,
-            height: 3800,
+            lng: STORED_2D_MAP_STATE ? STORED_2D_MAP_STATE.center[0] : 114.17,
+            lat: STORED_2D_MAP_STATE ? STORED_2D_MAP_STATE.center[1] : 22.32,
+            height: STORED_2D_MAP_STATE && Number.isFinite(STORED_2D_MAP_STATE.zoom)
+                ? Math.max(1200, Math.min(9000, 22000 / Math.max(2, STORED_2D_MAP_STATE.zoom)))
+                : 6500,
             heading: Cesium.Math.toRadians(-28),
             pitch: Cesium.Math.toRadians(-40),
             roll: 0.0
@@ -461,6 +487,8 @@
         viewer.scene.globe.cartographicLimitRectangle = HK_RECT;
         viewer.scene.globe.showSkirts = false;
         viewer.scene.pickTranslucentDepth = true;
+        viewer.scene.screenSpaceCameraController.minimumZoomDistance = HK_CAMERA_MIN_HEIGHT_M;
+        viewer.scene.screenSpaceCameraController.maximumZoomDistance = HK_CAMERA_MAX_HEIGHT_M;
 
         const hkKey = new URLSearchParams(window.location.search).get('hkkey')
             || 'ad5940a63bd344c48b0351ef1c7a905e';
@@ -549,14 +577,22 @@
             if (!c) return;
             const west = HK_RECT.west, east = HK_RECT.east, south = HK_RECT.south, north = HK_RECT.north;
             let lon = c.longitude, lat = c.latitude;
+            let height = c.height;
             let changed = false;
             if (lon < west) { lon = west; changed = true; }
             else if (lon > east) { lon = east; changed = true; }
             if (lat < south) { lat = south; changed = true; }
             else if (lat > north) { lat = north; changed = true; }
+            if (height < HK_CAMERA_MIN_HEIGHT_M) { height = HK_CAMERA_MIN_HEIGHT_M; changed = true; }
+            else if (height > HK_CAMERA_MAX_HEIGHT_M) { height = HK_CAMERA_MAX_HEIGHT_M; changed = true; }
             if (changed) {
                 viewer.camera.setView({
-                    destination: Cesium.Cartesian3.fromRadians(lon, lat, Math.max(c.height, 500.0))
+                    destination: Cesium.Cartesian3.fromRadians(lon, lat, height),
+                    orientation: {
+                        heading: viewer.camera.heading,
+                        pitch: viewer.camera.pitch,
+                        roll: viewer.camera.roll
+                    }
                 });
             }
         }
@@ -824,6 +860,11 @@
                 const target = parseFloat(this.value || '120');
                 syncFlightAltitudeControl(target, navBaseCruiseAltM || getPlannedCruiseAltitudeM());
             });
+        }
+
+        if (STORED_2D_MAP_STATE) {
+            const nfzToggle = document.getElementById('toggle-nofly');
+            if (nfzToggle) nfzToggle.checked = STORED_2D_MAP_STATE.showNoFlyZones;
         }
 
         loadZonesDynamic();

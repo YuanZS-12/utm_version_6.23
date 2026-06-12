@@ -111,7 +111,7 @@
 
         .action-row {
             display: grid;
-            grid-template-columns: 1fr 42px;
+            grid-template-columns: 1fr 42px 76px;
             gap: 8px;
             margin-top: 10px;
         }
@@ -127,6 +127,10 @@
         }
 
         button:hover { background: rgba(255,255,255,0.11); }
+        button:disabled {
+            cursor: not-allowed;
+            opacity: 0.55;
+        }
         .primary {
             background: var(--blue);
             border-color: rgba(255,255,255,0.10);
@@ -136,6 +140,19 @@
         .icon-btn {
             padding: 0;
             font-size: 1rem;
+        }
+
+        .layer-toggle {
+            font-size: 0.76rem;
+            color: #ffe4e7;
+            border-color: rgba(255,77,109,0.34);
+            background: rgba(255,77,109,0.12);
+        }
+
+        .layer-toggle.off {
+            color: var(--muted);
+            border-color: rgba(255,255,255,0.12);
+            background: rgba(255,255,255,0.05);
         }
 
         .bottom-panel {
@@ -210,7 +227,6 @@
 
         .simulate {
             width: 100%;
-            height: 100%;
             min-height: 84px;
             background: rgba(0,199,129,0.16);
             border-color: rgba(0,199,129,0.38);
@@ -220,6 +236,19 @@
         .simulate:disabled {
             cursor: not-allowed;
             opacity: 0.45;
+        }
+
+        .simulation-actions {
+            display: grid;
+            grid-template-rows: 38px 1fr;
+            gap: 8px;
+            min-height: 84px;
+        }
+
+        .view3d {
+            background: rgba(26,115,232,0.16);
+            border-color: rgba(26,115,232,0.42);
+            color: #dcebff;
         }
 
         .toast {
@@ -320,6 +349,7 @@
         <div class="action-row">
             <button id="plan-btn" class="primary" type="button">PLAN ROUTE</button>
             <button id="locate-btn" class="icon-btn" type="button" title="Use current location">◎</button>
+            <button id="toggle-nofly-btn" class="layer-toggle" type="button" title="Show or hide Hong Kong no-fly zones">NFZ ON</button>
         </div>
     </section>
 
@@ -344,21 +374,47 @@
             <div class="metric"><span class="k">NO-FLY</span><span class="v" id="metric-nfz">--</span></div>
         </div>
 
-        <button id="simulate-btn" class="simulate" type="button" disabled>SIMULATE FLIGHT</button>
+        <div class="simulation-actions">
+            <button id="view3d-btn" class="view3d" type="button" title="Open the 3D Hong Kong view with current map state">3D VIEW</button>
+            <button id="simulate-btn" class="simulate" type="button" disabled title="Plan and select a route before simulation">SIMULATE FLIGHT</button>
+        </div>
     </section>
 
     <script>
+        function safeStorageGet(key) {
+            try {
+                if (typeof window !== 'undefined' && window.localStorage) return window.localStorage.getItem(key);
+            } catch (_error) {}
+            return null;
+        }
+
+        function safeStorageSet(key, value) {
+            try {
+                if (typeof window !== 'undefined' && window.localStorage) window.localStorage.setItem(key, value);
+            } catch (_error) {}
+        }
+
         const API_BASE = (
             new URLSearchParams(window.location.search).get('apiBase')
-            || localStorage.getItem('utm_api_base')
+            || safeStorageGet('utm_api_base')
             || 'http://127.0.0.1:8000'
         ).replace(/\/+$/, '');
 
+        const HONG_KONG_BOUNDS = {
+            southwest: [113.8, 22.1],
+            northeast: [114.5, 22.6],
+            center: [114.17, 22.32],
+            defaultZoom: 10.2,
+            minZoom: 9.2,
+            maxZoom: 16.5
+        };
         const routeColors = ['#1a73e8', '#00c781', '#ffb020'];
         let map;
         let markers = [];
         let currentRoutes = [];
         let selectedRouteIndex = 0;
+        let noFlyZonesVisible = true;
+        let noFlyPopup = null;
 
         function apiUrl(path) {
             return `${API_BASE}${path.startsWith('/') ? path : `/${path}`}`;
@@ -390,6 +446,19 @@
             document.getElementById(id).innerText = value;
         }
 
+        function isWithinHongKong(lng, lat) {
+            return lng >= HONG_KONG_BOUNDS.southwest[0]
+                && lng <= HONG_KONG_BOUNDS.northeast[0]
+                && lat >= HONG_KONG_BOUNDS.southwest[1]
+                && lat <= HONG_KONG_BOUNDS.northeast[1];
+        }
+
+        function requireHongKongPoint(lng, lat, label) {
+            if (!isWithinHongKong(lng, lat)) {
+                throw new Error(`${label} must stay inside Hong Kong bounds`);
+            }
+        }
+
         function routeToGeoJSON(route) {
             return {
                 type: 'Feature',
@@ -401,6 +470,91 @@
             };
         }
 
+        function noFlyZoneName(properties) {
+            const props = properties || {};
+            return props.zone_name || props.name || props.zone_type || props.zone_id || 'No-fly zone';
+        }
+
+        function updateNoFlyVisibility() {
+            ['nofly-fill', 'nofly-outline'].forEach((layerId) => {
+                if (map && map.getLayer(layerId)) {
+                    map.setLayoutProperty(layerId, 'visibility', noFlyZonesVisible ? 'visible' : 'none');
+                }
+            });
+            const button = document.getElementById('toggle-nofly-btn');
+            if (button) {
+                button.innerText = noFlyZonesVisible ? 'NFZ ON' : 'NFZ OFF';
+                button.classList.toggle('off', !noFlyZonesVisible);
+                button.setAttribute('aria-pressed', noFlyZonesVisible ? 'true' : 'false');
+            }
+        }
+
+        async function loadNoFlyZones() {
+            try {
+                const response = await fetch(apiUrl('/api/v1/zones/dynamic'));
+                const payload = await response.json();
+                if (payload.status !== 'success' || !payload.data || !payload.data.nofly) {
+                    throw new Error(payload.message || 'No no-fly zone data returned');
+                }
+                const data = payload.data.nofly;
+                if (!map.getSource('nofly-zones')) {
+                    map.addSource('nofly-zones', { type: 'geojson', data });
+                    const beforeRouteLayer = map.getLayer('route-0') ? 'route-0' : undefined;
+                    map.addLayer({
+                        id: 'nofly-fill',
+                        type: 'fill',
+                        source: 'nofly-zones',
+                        paint: {
+                            'fill-color': '#ff4d6d',
+                            'fill-opacity': 0.28
+                        }
+                    }, beforeRouteLayer);
+                    map.addLayer({
+                        id: 'nofly-outline',
+                        type: 'line',
+                        source: 'nofly-zones',
+                        paint: {
+                            'line-color': '#ff1744',
+                            'line-width': 1.4,
+                            'line-opacity': 0.82
+                        }
+                    }, beforeRouteLayer);
+                    map.on('mouseenter', 'nofly-fill', () => { map.getCanvas().style.cursor = 'pointer'; });
+                    map.on('mouseleave', 'nofly-fill', () => {
+                        map.getCanvas().style.cursor = '';
+                        if (noFlyPopup) {
+                            noFlyPopup.remove();
+                            noFlyPopup = null;
+                        }
+                    });
+                    map.on('mousemove', 'nofly-fill', (event) => {
+                        const feature = event.features && event.features[0];
+                        if (!feature) return;
+                        const props = feature.properties || {};
+                        const reasons = props.trigger_reasons || 'regulation';
+                        const html = `<strong>${noFlyZoneName(props)}</strong><br>${props.zone_type || 'NFZ'} · ${props.risk_level || 'CRITICAL'}<br>Restriction: no flight entry<br>Reason: ${reasons}`;
+                        if (!noFlyPopup) noFlyPopup = new maplibregl.Popup({ closeButton: false, closeOnClick: false });
+                        noFlyPopup.setLngLat(event.lngLat).setHTML(html).addTo(map);
+                    });
+                    map.on('click', 'nofly-fill', (event) => {
+                        const feature = event.features && event.features[0];
+                        if (!feature) return;
+                        const props = feature.properties || {};
+                        new maplibregl.Popup()
+                            .setLngLat(event.lngLat)
+                            .setHTML(`<strong>${noFlyZoneName(props)}</strong><br>Type: ${props.zone_type || 'NFZ'}<br>Risk: ${props.risk_level || 'CRITICAL'}<br>Max altitude: ${props.max_altitude_m ?? 0} m`)
+                            .addTo(map);
+                    });
+                } else {
+                    map.getSource('nofly-zones').setData(data);
+                }
+                updateNoFlyVisibility();
+                setToast(`No-fly zones loaded: ${(data.features || []).length}`);
+            } catch (error) {
+                setToast(`No-fly zones unavailable: ${error.message}`);
+            }
+        }
+
         function clearMarkers() {
             markers.forEach((marker) => marker.remove());
             markers = [];
@@ -410,6 +564,8 @@
             clearMarkers();
             const origin = [readNumber('origin-lng'), readNumber('origin-lat')];
             const dest = [readNumber('dest-lng'), readNumber('dest-lat')];
+            requireHongKongPoint(origin[0], origin[1], 'START');
+            requireHongKongPoint(dest[0], dest[1], 'END');
             markers.push(new maplibregl.Marker({ color: '#00c781' }).setLngLat(origin).addTo(map));
             markers.push(new maplibregl.Marker({ color: '#ff4d6d' }).setLngLat(dest).addTo(map));
         }
@@ -501,7 +657,12 @@
         }
 
         async function planRoute() {
+            const planBtn = document.getElementById('plan-btn');
+            const simulateBtn = document.getElementById('simulate-btn');
             try {
+                planBtn.disabled = true;
+                planBtn.innerText = 'PLANNING...';
+                simulateBtn.disabled = true;
                 setToast('Planning route...');
                 placeMarkers();
                 const params = new URLSearchParams({
@@ -525,6 +686,10 @@
             } catch (error) {
                 setApiStatus(false);
                 setToast(`Route planning failed: ${error.message}`);
+            } finally {
+                planBtn.disabled = false;
+                planBtn.innerText = 'PLAN ROUTE';
+                simulateBtn.disabled = !currentRoutes[selectedRouteIndex];
             }
         }
 
@@ -544,6 +709,10 @@
                 return;
             }
             navigator.geolocation.getCurrentPosition((pos) => {
+                if (!isWithinHongKong(pos.coords.longitude, pos.coords.latitude)) {
+                    setToast('Current location is outside Hong Kong bounds.');
+                    return;
+                }
                 document.getElementById('origin-lat').value = pos.coords.latitude.toFixed(6);
                 document.getElementById('origin-lng').value = pos.coords.longitude.toFixed(6);
                 document.getElementById('origin-search').value = 'Current Location';
@@ -554,11 +723,14 @@
         async function geocode(query, datalistId) {
             if (!query || query.length < 3 || query === 'Current Location') return;
             try {
-                const url = `https://nominatim.openstreetmap.org/search?format=json&limit=4&q=${encodeURIComponent(query + ' Hong Kong')}`;
+                const url = `https://nominatim.openstreetmap.org/search?format=json&limit=4&bounded=1&viewbox=113.8,22.6,114.5,22.1&q=${encodeURIComponent(query + ' Hong Kong')}`;
                 const response = await fetch(url, { headers: { Accept: 'application/json' } });
                 const items = await response.json();
                 const datalist = document.getElementById(datalistId);
-                datalist.innerHTML = items.map((item) => `<option value="${item.display_name}" data-lat="${item.lat}" data-lng="${item.lon}"></option>`).join('');
+                datalist.innerHTML = items
+                    .filter((item) => isWithinHongKong(Number(item.lon), Number(item.lat)))
+                    .map((item) => `<option value="${item.display_name}" data-lat="${item.lat}" data-lng="${item.lon}"></option>`)
+                    .join('');
             } catch (_error) {
                 // Search is optional; coordinate inputs remain authoritative.
             }
@@ -569,15 +741,40 @@
             const datalist = document.getElementById(datalistId);
             const option = Array.from(datalist.options).find((opt) => opt.value === input.value);
             if (!option) return;
-            document.getElementById(latId).value = Number(option.dataset.lat).toFixed(6);
-            document.getElementById(lngId).value = Number(option.dataset.lng).toFixed(6);
+            const lat = Number(option.dataset.lat);
+            const lng = Number(option.dataset.lng);
+            if (!isWithinHongKong(lng, lat)) {
+                setToast('Selected place is outside Hong Kong bounds.');
+                return;
+            }
+            document.getElementById(latId).value = lat.toFixed(6);
+            document.getElementById(lngId).value = lng.toFixed(6);
         }
 
         function openSimulation() {
             const route = currentRoutes[selectedRouteIndex];
             if (!route) return;
-            localStorage.setItem('utm_selected_route', JSON.stringify(route));
-            localStorage.setItem('utm_selected_geofences', JSON.stringify(route.geofences || []));
+            persist2DState(route);
+            window.location.href = 'cesium_dashboard.html';
+        }
+
+        function persist2DState(route) {
+            const center = map.getCenter();
+            if (route) {
+                safeStorageSet('utm_selected_route', JSON.stringify(route));
+                safeStorageSet('utm_selected_geofences', JSON.stringify(route.geofences || []));
+            }
+            safeStorageSet('utm_2d_map_state', JSON.stringify({
+                center: [center.lng, center.lat],
+                zoom: map.getZoom(),
+                selectedRouteIndex,
+                showNoFlyZones: noFlyZonesVisible
+            }));
+        }
+
+        function open3DView() {
+            const route = currentRoutes[selectedRouteIndex] || null;
+            persist2DState(route);
             window.location.href = 'cesium_dashboard.html';
         }
 
@@ -585,8 +782,11 @@
             map = new maplibregl.Map({
                 container: 'map',
                 style: 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json',
-                center: [114.105, 22.305],
-                zoom: 13,
+                center: HONG_KONG_BOUNDS.center,
+                zoom: HONG_KONG_BOUNDS.defaultZoom,
+                minZoom: HONG_KONG_BOUNDS.minZoom,
+                maxZoom: HONG_KONG_BOUNDS.maxZoom,
+                maxBounds: [HONG_KONG_BOUNDS.southwest, HONG_KONG_BOUNDS.northeast],
                 pitch: 0,
                 bearing: 0
             });
@@ -594,13 +794,20 @@
             map.on('load', () => {
                 ensureRouteSources();
                 placeMarkers();
+                loadNoFlyZones();
                 checkApi();
             });
         }
 
         document.getElementById('plan-btn').addEventListener('click', planRoute);
         document.getElementById('locate-btn').addEventListener('click', useCurrentLocation);
+        document.getElementById('view3d-btn').addEventListener('click', open3DView);
         document.getElementById('simulate-btn').addEventListener('click', openSimulation);
+        document.getElementById('toggle-nofly-btn').addEventListener('click', () => {
+            noFlyZonesVisible = !noFlyZonesVisible;
+            updateNoFlyVisibility();
+            setToast(noFlyZonesVisible ? 'No-fly zones visible.' : 'No-fly zones hidden.');
+        });
         document.getElementById('origin-search').addEventListener('input', (e) => geocode(e.target.value, 'origin-options'));
         document.getElementById('dest-search').addEventListener('input', (e) => geocode(e.target.value, 'dest-options'));
         document.getElementById('origin-search').addEventListener('change', () => applySelectedPlace('origin-search', 'origin-options', 'origin-lat', 'origin-lng'));

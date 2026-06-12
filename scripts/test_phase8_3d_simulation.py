@@ -19,6 +19,16 @@ def main() -> int:
         "flight-hud",
         "route_3d",
         "motion_profile",
+        "HK_RECT",
+        "113.8",
+        "114.5",
+        "HK_CAMERA_MIN_HEIGHT_M",
+        "HK_CAMERA_MAX_HEIGHT_M",
+        "screenSpaceCameraController.minimumZoomDistance",
+        "screenSpaceCameraController.maximumZoomDistance",
+        "parseStored2DMapState",
+        "utm_2d_map_state",
+        "STORED_2D_MAP_STATE",
     ]
     missing = [token for token in required if token not in html]
     if missing:
