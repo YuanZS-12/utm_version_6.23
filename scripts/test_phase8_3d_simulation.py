@@ -37,6 +37,10 @@ def main() -> int:
         "Air Corridor",
         "Cesium.CornerType.ROUNDED",
         "extrudedHeight",
+        "phase8GeofenceIndex",
+        "getBuildingGeofenceRiskAt",
+        "countRouteBuildingGeofenceIntersections",
+        "BUILDING GEOFENCE RISK",
     ]
     missing = [token for token in required if token not in html]
     if missing:

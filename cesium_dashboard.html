@@ -511,6 +511,7 @@
         let corridorAltMaxM = 0;
         let electronicFenceEntities = [];
         let phase8GeofenceEntities = [];
+        let phase8GeofenceIndex = [];
         let fenceFeatureHighlights = [];
         let electronicFenceEnabled = true;
         let buildingVolumeEnabled = false;
@@ -1271,6 +1272,7 @@
                 }
             }
             phase8GeofenceEntities = [];
+            phase8GeofenceIndex = [];
             clearFenceFeatureHighlights();
         }
 
@@ -1925,6 +1927,7 @@
                 }
             }
             phase8GeofenceEntities = [];
+            phase8GeofenceIndex = [];
             if (!featureCollection || !Array.isArray(featureCollection.features)) return 0;
             let added = 0;
             for (const feature of featureCollection.features) {
@@ -1941,6 +1944,18 @@
                     }
                     if (flat.length < 6) continue;
                     const ok = props.clearance_ok !== false;
+                    const ring2d = ring
+                        .filter(function (p) { return p && p.length >= 2 && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1])); })
+                        .map(function (p) { return [Number(p[0]), Number(p[1])]; });
+                    if (ring2d.length >= 4) {
+                        phase8GeofenceIndex.push({
+                            id: props.geofence_id || props.building_id || `GF-${phase8GeofenceIndex.length + 1}`,
+                            label: props.label || props.building_id || 'Building geofence',
+                            ring: ring2d,
+                            top_alt_m: Math.max(12.0, topAlt),
+                            clearance_ok: ok
+                        });
+                    }
                     phase8GeofenceEntities.push(viewer.entities.add({
                         name: props.geofence_id || 'Phase8 Geofence',
                         polygon: {
@@ -1957,6 +1972,28 @@
                 }
             }
             return added;
+        }
+
+        function getBuildingGeofenceRiskAt(lng, lat, altM) {
+            if (!Array.isArray(phase8GeofenceIndex) || !phase8GeofenceIndex.length) return null;
+            for (const gf of phase8GeofenceIndex) {
+                if (!gf || !Array.isArray(gf.ring) || gf.ring.length < 4) continue;
+                if (!pointInRing(lng, lat, gf.ring)) continue;
+                if (Number.isFinite(altM) && altM > gf.top_alt_m + 30.0) continue;
+                return gf;
+            }
+            return null;
+        }
+
+        function countRouteBuildingGeofenceIntersections(routeCoords3) {
+            if (!Array.isArray(routeCoords3) || !routeCoords3.length) return 0;
+            const hits = new Set();
+            for (const p of routeCoords3) {
+                if (!p || p.length < 2) continue;
+                const hit = getBuildingGeofenceRiskAt(Number(p[0]), Number(p[1]), Number(p[2] || 120));
+                if (hit) hits.add(hit.id);
+            }
+            return hits.size;
         }
 
         async function fetchPhase8GeofencesForRoute(route) {
@@ -2055,6 +2092,7 @@
                 renderPlanningScene({ status: 'success', data: planPayload });
                 currentSelectedPath = planPayload.route_3d.features[0].geometry.coordinates;
                 currentMotionProfile = normalizeMotionProfileFromPlan(currentCandidates[0], currentSelectedPath, planPayload.motion_profile, planPayload.meta);
+                const routeGeofenceHits = countRouteBuildingGeofenceIntersections(currentSelectedPath);
                 syncFlightAltitudeControl(alt, alt);
                 updatePlanningSummary(planPayload, currentCandidates[0]);
                 drawAltitudeChart(currentMotionProfile);
@@ -2063,11 +2101,13 @@
                 setFlightProgress(0);
                 const fenceCount = (planPayload.geofences.features || []).length;
                 if (summaryEl) {
-                    summaryEl.innerHTML = `<strong>Phase 7 选中路线</strong> · ${route.route_id || 'R1'} · ${route.strategy || 'A*'}<br>${formatDistanceMeters(planPayload.meta.distance_m)} · ETA ${formatSeconds(planPayload.meta.estimated_flight_time_s)} · 3D geofence ${fenceCount}`;
+                    summaryEl.innerHTML = `<strong>Phase 7 选中路线</strong> · ${route.route_id || 'R1'} · ${route.strategy || 'A*'}<br>${formatDistanceMeters(planPayload.meta.distance_m)} · ETA ${formatSeconds(planPayload.meta.estimated_flight_time_s)} · 3D geofence ${fenceCount} · route hits ${routeGeofenceHits}`;
                 }
                 if (statusEl) {
-                    statusEl.innerText = `✅ Phase 8 已载入 · ${route.route_id || 'R1'} · 电子围栏 ${fenceCount} 个 · 点击 START NAVIGATION 播放`;
-                    statusEl.style.color = '#00e58a';
+                    statusEl.innerText = routeGeofenceHits > 0
+                        ? `⚠ Phase 8 已载入 · ${route.route_id || 'R1'} · 路线进入 ${routeGeofenceHits} 个建筑 geofence`
+                        : `✅ Phase 8 已载入 · ${route.route_id || 'R1'} · 电子围栏 ${fenceCount} 个 · 点击 START NAVIGATION 播放`;
+                    statusEl.style.color = routeGeofenceHits > 0 ? '#ffaa00' : '#00e58a';
                 }
                 setNavigationButtonsReady(true);
                 if (new URLSearchParams(window.location.search).get('autonav') === '1') {
@@ -2256,6 +2296,18 @@
                         }
                     }
 
+                    const geofenceRisk = getBuildingGeofenceRiskAt(hudSample.lng, hudSample.lat, hudSample.alt);
+                    if (geofenceRisk) {
+                        const conflictEl = document.getElementById('conflict-status');
+                        conflictEl.innerText = `BUILDING GEOFENCE RISK · ${geofenceRisk.id}`;
+                        conflictEl.style.color = '#ff4d6d';
+                    } else if (phase8GeofenceIndex.length) {
+                        const conflictEl = document.getElementById('conflict-status');
+                        if (conflictEl.innerText.indexOf('BUILDING GEOFENCE') === 0) {
+                            conflictEl.innerText = 'BUILDING GEOFENCE: clear';
+                            conflictEl.style.color = '#00e58a';
+                        }
+                    }
                     updateHudForSample(hudSample);
                     const pct = Math.max(0, Math.min(100, (sample.progress || 0) * 100));
                     document.getElementById('flight-progress').value = String(pct);
