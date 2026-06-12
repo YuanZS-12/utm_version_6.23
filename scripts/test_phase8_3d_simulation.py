@@ -9,6 +9,9 @@ def main() -> int:
     required = [
         "utm_selected_route",
         "utm_selected_geofences",
+        "114.1588, 22.2879",
+        "114.1618, 22.2773",
+        "value=\"220\"",
         "loadSelectedRouteFromPhase7",
         "phase7PathToLngLatAlt",
         "buildPhase8PlanFromSelectedRoute",
@@ -24,6 +27,8 @@ def main() -> int:
         "114.5",
         "HK_CAMERA_MIN_HEIGHT_M",
         "HK_CAMERA_MAX_HEIGHT_M",
+        "addHongKongCesiumMask",
+        "Hong Kong outside mask",
         "screenSpaceCameraController.minimumZoomDistance",
         "screenSpaceCameraController.maximumZoomDistance",
         "parseStored2DMapState",
@@ -35,6 +40,10 @@ def main() -> int:
         "导航运行中",
         "createAirCorridorEntity",
         "Air Corridor",
+        "buildSafeFlightPlan3D",
+        "maxGeofenceTopAltitudeM",
+        "altitude_policy",
+        "route_building_geofence",
         "Cesium.CornerType.ROUNDED",
         "extrudedHeight",
         "phase8GeofenceIndex",
@@ -50,6 +59,11 @@ def main() -> int:
     missing = [token for token in required if token not in html]
     if missing:
         print("[phase8] missing:", ", ".join(missing))
+        return 1
+    forbidden = ["label: { text: 'UAV'"]
+    present = [token for token in forbidden if token in html]
+    if present:
+        print("[phase8] forbidden:", ", ".join(present))
         return 1
     print("[phase8] 3d simulation contract ok")
     return 0

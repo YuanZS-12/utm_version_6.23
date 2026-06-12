@@ -286,11 +286,11 @@
 
         <div class="input-group">
             <label>START</label>
-            <input type="text" id="start-coords" value="114.1670, 22.3207" placeholder="Lng, Lat">
+            <input type="text" id="start-coords" value="114.1588, 22.2879" placeholder="Lng, Lat">
         </div>
         <div class="input-group">
             <label>END</label>
-            <input type="text" id="end-coords" value="114.1815, 22.3157" placeholder="Lng, Lat">
+            <input type="text" id="end-coords" value="114.1618, 22.2773" placeholder="Lng, Lat">
         </div>
         <input type="hidden" id="start-alt-m" value="">
         <input type="hidden" id="end-alt-m" value="">
@@ -306,7 +306,7 @@
         </div>
         <div class="input-group">
             <label>UAV ALT</label>
-            <input type="text" id="uav-alt-m" value="120" placeholder="meters">
+            <input type="text" id="uav-alt-m" value="220" placeholder="meters">
         </div>
         <div class="input-group">
             <label>UAV WIDTH</label>
@@ -356,8 +356,8 @@
         <div class="toggle-row" style="margin-top:10px; gap:10px; align-items:flex-start;">
             <span style="min-width:74px; padding-top:2px;">飞行高度 / Alt</span>
             <div style="flex:1;">
-                <input id="flight-alt-slider" type="range" min="20" max="500" step="1" value="120" style="width:100%;">
-                <div id="flight-alt-label" style="font-size:0.72rem;color:#8ea0c4;margin-top:4px;">演示高度 120 m</div>
+                <input id="flight-alt-slider" type="range" min="20" max="500" step="1" value="220" style="width:100%;">
+                <div id="flight-alt-label" style="font-size:0.72rem;color:#8ea0c4;margin-top:4px;">演示高度 220 m</div>
             </div>
         </div>
         <div class="section-title">🧭 CANDIDATE ROUTES / 候选走廊</div>
@@ -490,6 +490,28 @@
         viewer.scene.pickTranslucentDepth = true;
         viewer.scene.screenSpaceCameraController.minimumZoomDistance = HK_CAMERA_MIN_HEIGHT_M;
         viewer.scene.screenSpaceCameraController.maximumZoomDistance = HK_CAMERA_MAX_HEIGHT_M;
+
+        function addHongKongCesiumMask() {
+            const material = Cesium.Color.fromCssColorString('#07111d').withAlpha(0.72);
+            const masks = [
+                Cesium.Rectangle.fromDegrees(112.7, 21.0, 113.8, 23.4),
+                Cesium.Rectangle.fromDegrees(114.5, 21.0, 115.5, 23.4),
+                Cesium.Rectangle.fromDegrees(113.8, 21.0, 114.5, 22.1),
+                Cesium.Rectangle.fromDegrees(113.8, 22.6, 114.5, 23.4),
+            ];
+            masks.forEach(function (rectangle, idx) {
+                viewer.entities.add({
+                    name: `Hong Kong outside mask ${idx + 1}`,
+                    rectangle: {
+                        coordinates: rectangle,
+                        material,
+                        height: 0,
+                    }
+                });
+            });
+        }
+
+        addHongKongCesiumMask();
 
         const hkKey = new URLSearchParams(window.location.search).get('hkkey')
             || 'ad5940a63bd344c48b0351ef1c7a905e';
@@ -1519,7 +1541,7 @@
             const corridorWidthM = Math.max(20.0, Number(routeInputs?.corridor_width_m || document.getElementById('uav-width-m')?.value || 80));
             const minAlt = alts.length ? Math.min.apply(null, alts) : getPlannedCruiseAltitudeM();
             const maxAlt = alts.length ? Math.max.apply(null, alts) : minAlt;
-            const halfHeightM = Math.max(12.0, Number(routeInputs?.vertical_clearance_m || 35) * 0.45);
+            const halfHeightM = Math.max(30.0, Number(routeInputs?.vertical_clearance_m || 35) * 0.75);
             return viewer.entities.add({
                 name: 'Air Corridor',
                 corridor: {
@@ -1879,9 +1901,43 @@
             return 'Danger';
         }
 
+        function maxGeofenceTopAltitudeM(geofencePayload) {
+            const features = geofencePayload && geofencePayload.geofences && Array.isArray(geofencePayload.geofences.features)
+                ? geofencePayload.geofences.features
+                : [];
+            let maxTop = 0;
+            for (const feature of features) {
+                const props = feature.properties || {};
+                const top = Number(props.top_alt_m || props.building_height_m || 0);
+                if (Number.isFinite(top)) maxTop = Math.max(maxTop, top);
+                const rings = extractOuterRingsFromGeoJsonGeometry(feature.geometry);
+                for (const ring of rings) {
+                    for (const p of ring || []) {
+                        const alt = Number(p && p[2]);
+                        if (Number.isFinite(alt)) maxTop = Math.max(maxTop, alt);
+                    }
+                }
+            }
+            return maxTop;
+        }
+
+        function buildSafeFlightPlan3D(rawCoords3, geofencePayload) {
+            const requestedMax = Math.max.apply(null, rawCoords3.map(function (p) { return Number(p[2]) || 120; }));
+            const buildingClearanceM = 35.0;
+            const geofenceTop = maxGeofenceTopAltitudeM(geofencePayload);
+            const cruiseAlt = Math.max(140.0, requestedMax, geofenceTop + buildingClearanceM);
+            return {
+                cruiseAltM: Number(cruiseAlt.toFixed(1)),
+                coordinates: rawCoords3.map(function (p) { return [p[0], p[1], Number(cruiseAlt.toFixed(1))]; }),
+                clearanceSource: geofenceTop > 0 ? 'route_building_geofence' : 'default_hong_kong_cruise'
+            };
+        }
+
         function buildPhase8PlanFromSelectedRoute(route, geofencePayload) {
-            const coords3 = phase7PathToLngLatAlt(route && route.path);
-            if (coords3.length < 2) throw new Error('Phase 7 route has fewer than two path points');
+            const rawCoords3 = phase7PathToLngLatAlt(route && route.path);
+            if (rawCoords3.length < 2) throw new Error('Phase 7 route has fewer than two path points');
+            const safePlan = buildSafeFlightPlan3D(rawCoords3, geofencePayload);
+            const coords3 = safePlan.coordinates;
             const coords2 = coords3.map(function (p) { return [p[0], p[1]]; });
             const distanceM = Number(route.distance_km) > 0
                 ? Number(route.distance_km) * 1000.0
@@ -1889,8 +1945,7 @@
                     return i === 0 ? acc : acc + haversineMeters(coords2[i - 1][0], coords2[i - 1][1], p[0], p[1]);
                 }, 0);
             const etaS = Number(route.eta_s) > 0 ? Number(route.eta_s) : distanceM / 15.0;
-            const altitudes = coords3.map(function (p) { return Number(p[2]) || 120.0; });
-            const cruiseAlt = Math.max.apply(null, altitudes);
+            const cruiseAlt = safePlan.cruiseAltM;
             const risk = Number(route.risk_score);
             const safetyScore = Number(route.safety_score);
             const candidate = {
@@ -1930,6 +1985,8 @@
                     source: 'phase7_selected_route',
                     algorithm: route.strategy || 'phase5_2d_grid_astar',
                     effective_cruise_alt_m: cruiseAlt,
+                    altitude_policy: safePlan.clearanceSource,
+                    geofence_top_alt_m: maxGeofenceTopAltitudeM(geofencePayload),
                     vehicle_speed_mps: 15.0,
                     distance_m: Number(distanceM.toFixed(1)),
                     estimated_flight_time_s: Number(etaS.toFixed(1)),
@@ -2233,8 +2290,7 @@
                     name: 'UAV',
                     position: posProp,
                     orientation: sampledOrient,
-                    model: { uri: 'https://assets.cesium.com/43978/Drone.glb', minimumPixelSize: 38, maximumScale: 120 },
-                    label: { text: 'UAV', font: '14pt sans-serif', fillColor: Cesium.Color.WHITE, outlineColor: Cesium.Color.BLACK, outlineWidth: 2, style: Cesium.LabelStyle.FILL_AND_OUTLINE, verticalOrigin: Cesium.VerticalOrigin.BOTTOM, pixelOffset: new Cesium.Cartesian2(0, -18) }
+                    model: { uri: 'https://assets.cesium.com/43978/Drone.glb', minimumPixelSize: 38, maximumScale: 120 }
                 });
             }
             if (showEvtol && evtolProp) {
@@ -2245,7 +2301,7 @@
                     label: { text: 'eVTOL', font: '14pt sans-serif', verticalOrigin: Cesium.VerticalOrigin.BOTTOM, pixelOffset: new Cesium.Cartesian2(0, -15) }
                 });
             }
-            uavCorridorEntity = createAirCorridorEntity(route);
+            uavCorridorEntity = createAirCorridorEntity(navProfile.map(function (s) { return [s.lng, s.lat, s.alt]; }));
             viewer.trackedEntity = undefined;
             viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
             viewer.clock.startTime = Cesium.JulianDate.clone(startTime);

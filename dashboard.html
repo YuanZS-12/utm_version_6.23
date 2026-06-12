@@ -102,6 +102,25 @@
 
         .field input:focus { border-color: rgba(26,115,232,0.82); box-shadow: 0 0 0 2px rgba(26,115,232,0.18); }
 
+        .pick-row {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 8px;
+            margin-top: 10px;
+        }
+
+        .pick-row button {
+            height: 34px;
+            font-size: 0.76rem;
+            color: var(--muted);
+        }
+
+        .pick-row button.active {
+            color: #eafff6;
+            border-color: rgba(0,199,129,0.48);
+            background: rgba(0,199,129,0.16);
+        }
+
         .coord-row {
             display: grid;
             grid-template-columns: repeat(3, 1fr);
@@ -309,24 +328,29 @@
         <div class="field-grid">
             <div class="field">
                 <label for="origin-search">START</label>
-                <input id="origin-search" list="origin-options" value="Sha Tin Launch Point" autocomplete="off">
+                <input id="origin-search" list="origin-options" value="Central Ferry Pier" autocomplete="off">
                 <datalist id="origin-options"></datalist>
             </div>
             <div class="field">
                 <label for="dest-search">END</label>
-                <input id="dest-search" list="dest-options" value="Sha Tin Delivery Point" autocomplete="off">
+                <input id="dest-search" list="dest-options" value="Hong Kong Park" autocomplete="off">
                 <datalist id="dest-options"></datalist>
             </div>
+        </div>
+
+        <div class="pick-row" aria-label="Map click target">
+            <button id="pick-origin-btn" class="active" type="button" title="Click the map to set the start point">SET START</button>
+            <button id="pick-dest-btn" type="button" title="Click the map to set the end point">SET END</button>
         </div>
 
         <div class="coord-row">
             <div class="field">
                 <label for="origin-lat">START LAT</label>
-                <input id="origin-lat" value="22.3700">
+                <input id="origin-lat" value="22.2879">
             </div>
             <div class="field">
                 <label for="origin-lng">START LNG</label>
-                <input id="origin-lng" value="114.1200">
+                <input id="origin-lng" value="114.1588">
             </div>
             <div class="field">
                 <label for="alt-m">ALT M</label>
@@ -334,11 +358,11 @@
             </div>
             <div class="field">
                 <label for="dest-lat">END LAT</label>
-                <input id="dest-lat" value="22.3750">
+                <input id="dest-lat" value="22.2773">
             </div>
             <div class="field">
                 <label for="dest-lng">END LNG</label>
-                <input id="dest-lng" value="114.1300">
+                <input id="dest-lng" value="114.1618">
             </div>
             <div class="field">
                 <label for="grid-m">GRID M</label>
@@ -403,9 +427,9 @@
         const HONG_KONG_BOUNDS = {
             southwest: [113.8, 22.1],
             northeast: [114.5, 22.6],
-            center: [114.17, 22.32],
-            defaultZoom: 10.2,
-            minZoom: 9.2,
+            center: [114.1588, 22.2879],
+            defaultZoom: 12.2,
+            minZoom: 10.0,
             maxZoom: 16.5
         };
         const routeColors = ['#1a73e8', '#00c781', '#ffb020'];
@@ -415,6 +439,7 @@
         let selectedRouteIndex = 0;
         let noFlyZonesVisible = true;
         let noFlyPopup = null;
+        let pointPickMode = 'origin';
 
         function apiUrl(path) {
             return `${API_BASE}${path.startsWith('/') ? path : `/${path}`}`;
@@ -468,6 +493,77 @@
                     coordinates: route.path.map((p) => [p[1], p[0], p[2]])
                 }
             };
+        }
+
+        function hongKongMaskGeoJSON() {
+            const west = HONG_KONG_BOUNDS.southwest[0];
+            const south = HONG_KONG_BOUNDS.southwest[1];
+            const east = HONG_KONG_BOUNDS.northeast[0];
+            const north = HONG_KONG_BOUNDS.northeast[1];
+            return {
+                type: 'Feature',
+                properties: { name: 'Hong Kong outside mask' },
+                geometry: {
+                    type: 'Polygon',
+                    coordinates: [
+                        [[-180, -85], [180, -85], [180, 85], [-180, 85], [-180, -85]],
+                        [[west, south], [west, north], [east, north], [east, south], [west, south]]
+                    ]
+                }
+            };
+        }
+
+        function addHongKongMask() {
+            if (map.getSource('hong-kong-mask')) return;
+            map.addSource('hong-kong-mask', { type: 'geojson', data: hongKongMaskGeoJSON() });
+            map.addLayer({
+                id: 'hong-kong-mask',
+                type: 'fill',
+                source: 'hong-kong-mask',
+                paint: {
+                    'fill-color': '#07111d',
+                    'fill-opacity': 0.72
+                }
+            });
+        }
+
+        function resetRoutesAfterPointEdit() {
+            currentRoutes = [];
+            selectedRouteIndex = 0;
+            routeColors.forEach((_, idx) => {
+                const source = map && map.getSource(`route-${idx}`);
+                if (source) source.setData({ type: 'FeatureCollection', features: [] });
+            });
+            renderRouteList();
+            ['metric-risk', 'metric-weather', 'metric-eta', 'metric-distance', 'metric-hrz', 'metric-nfz'].forEach((id) => setMetric(id, '--'));
+            document.getElementById('simulate-btn').disabled = true;
+        }
+
+        function setPointPickMode(mode) {
+            pointPickMode = mode === 'dest' ? 'dest' : 'origin';
+            document.getElementById('pick-origin-btn').classList.toggle('active', pointPickMode === 'origin');
+            document.getElementById('pick-dest-btn').classList.toggle('active', pointPickMode === 'dest');
+            setToast(pointPickMode === 'origin' ? 'Click the map to set START.' : 'Click the map to set END.');
+        }
+
+        function updatePointFromMapClick(lng, lat) {
+            if (!isWithinHongKong(lng, lat)) {
+                setToast('Selected point is outside Hong Kong bounds.');
+                return;
+            }
+            if (pointPickMode === 'origin') {
+                document.getElementById('origin-lat').value = lat.toFixed(6);
+                document.getElementById('origin-lng').value = lng.toFixed(6);
+                document.getElementById('origin-search').value = 'Map selected start';
+                setToast('Start point updated from map click.');
+            } else {
+                document.getElementById('dest-lat').value = lat.toFixed(6);
+                document.getElementById('dest-lng').value = lng.toFixed(6);
+                document.getElementById('dest-search').value = 'Map selected end';
+                setToast('End point updated from map click.');
+            }
+            placeMarkers();
+            resetRoutesAfterPointEdit();
         }
 
         function noFlyZoneName(properties) {
@@ -792,15 +888,23 @@
             });
             map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
             map.on('load', () => {
+                addHongKongMask();
                 ensureRouteSources();
                 placeMarkers();
                 loadNoFlyZones();
                 checkApi();
             });
+            map.on('click', (event) => {
+                const interactiveLayers = ['nofly-fill', 'route-0', 'route-1', 'route-2'].filter((id) => map.getLayer(id));
+                if (interactiveLayers.length && map.queryRenderedFeatures(event.point, { layers: interactiveLayers }).length) return;
+                updatePointFromMapClick(event.lngLat.lng, event.lngLat.lat);
+            });
         }
 
         document.getElementById('plan-btn').addEventListener('click', planRoute);
         document.getElementById('locate-btn').addEventListener('click', useCurrentLocation);
+        document.getElementById('pick-origin-btn').addEventListener('click', () => setPointPickMode('origin'));
+        document.getElementById('pick-dest-btn').addEventListener('click', () => setPointPickMode('dest'));
         document.getElementById('view3d-btn').addEventListener('click', open3DView);
         document.getElementById('simulate-btn').addEventListener('click', openSimulation);
         document.getElementById('toggle-nofly-btn').addEventListener('click', () => {
