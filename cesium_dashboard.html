@@ -1349,7 +1349,7 @@
                 seen.add(fid);
                 try {
                     const originalColor = Cesium.Color.clone(feature.color || Cesium.Color.WHITE, new Cesium.Color());
-                    feature.color = Cesium.Color.fromCssColorString('#2de2ff').withAlpha(0.55);
+                    feature.color = Cesium.Color.fromCssColorString('#ff4d6d').withAlpha(0.55);
                     fenceFeatureHighlights.push({ feature, color: originalColor });
                     added += 1;
                 } catch (_e) {}
@@ -1450,9 +1450,9 @@
                         hierarchy: new Cesium.PolygonHierarchy(Cesium.Cartesian3.fromDegreesArray(flat)),
                         height: fenceHeightMin,
                         extrudedHeight: fenceExtrudedMax,
-                        material: Cesium.Color.fromCssColorString('#2de2ff').withAlpha(0.14),
+                        material: Cesium.Color.fromCssColorString('#ff4d6d').withAlpha(0.18),
                         outline: true,
-                        outlineColor: Cesium.Color.fromCssColorString('#66f0ff').withAlpha(0.85),
+                        outlineColor: Cesium.Color.fromCssColorString('#ff8aa0').withAlpha(0.9),
                         outlineWidth: 1.5,
                     },
                 });
@@ -1550,9 +1550,9 @@
                     height: Math.max(0, minAlt - halfHeightM),
                     extrudedHeight: maxAlt + halfHeightM,
                     cornerType: Cesium.CornerType.ROUNDED,
-                    material: Cesium.Color.fromCssColorString('#2de2ff').withAlpha(0.18),
+                    material: Cesium.Color.fromCssColorString('#ff4d6d').withAlpha(0.18),
                     outline: true,
-                    outlineColor: Cesium.Color.fromCssColorString('#7df7ff').withAlpha(0.78),
+                    outlineColor: Cesium.Color.fromCssColorString('#ff8aa0').withAlpha(0.78),
                 }
             });
         }
@@ -2046,9 +2046,9 @@
                             hierarchy: new Cesium.PolygonHierarchy(Cesium.Cartesian3.fromDegreesArray(flat)),
                             height: 0,
                             extrudedHeight: Math.max(12.0, topAlt),
-                            material: (ok ? Cesium.Color.fromCssColorString('#2de2ff') : Cesium.Color.fromCssColorString('#ff4d6d')).withAlpha(0.16),
+                            material: Cesium.Color.fromCssColorString('#ff4d6d').withAlpha(ok ? 0.14 : 0.22),
                             outline: true,
-                            outlineColor: ok ? Cesium.Color.fromCssColorString('#66f0ff') : Cesium.Color.fromCssColorString('#ff8aa0'),
+                            outlineColor: Cesium.Color.fromCssColorString('#ff8aa0'),
                         },
                         properties: props,
                     }));
@@ -2290,7 +2290,7 @@
                     name: 'UAV',
                     position: posProp,
                     orientation: sampledOrient,
-                    model: { uri: 'https://assets.cesium.com/43978/Drone.glb', minimumPixelSize: 38, maximumScale: 120 }
+                    model: { uri: 'https://assets.cesium.com/43978/Drone.glb', minimumPixelSize: 96, maximumScale: 220 }
                 });
             }
             if (showEvtol && evtolProp) {
@@ -2619,7 +2619,7 @@
             if (!feature) return;
             try {
                 highlightedOriginalColor = Cesium.Color.clone(feature.color, new Cesium.Color());
-                feature.color = Cesium.Color.fromCssColorString('#2de2ff').withAlpha(0.85);
+                feature.color = Cesium.Color.fromCssColorString('#ff4d6d').withAlpha(0.85);
                 highlightedFeature = feature;
             } catch (_e) {
                 highlightedFeature = null;

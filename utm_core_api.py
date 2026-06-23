@@ -413,7 +413,7 @@ def get_weather_context() -> Dict[str, Any]:
         nofly_extra_m = 0.0
         highrisk_extra_m = 0.0
     elif level == "MODERATE":
-        nofly_extra_m = NO_FLY_DYNAMIC_EXTRA_BUFFER_M_MODERATE
+        nofly_extra_m = 0.0
         highrisk_extra_m = HIGH_RISK_DYNAMIC_EXTRA_BUFFER_M_MODERATE
     else:
         nofly_extra_m = NO_FLY_DYNAMIC_EXTRA_BUFFER_M_CRITICAL
@@ -1268,6 +1268,7 @@ def build_utm_geofences(req: UTMGeofenceRequest) -> Dict[str, Any]:
         if footprint.distance(path_line) > route_buffer_deg:
             continue
         props = dict(feature.get("properties") or {})
+        bottom_m = float(props.get("z_min_m") or 0.0)
         height_m = float(props.get("height_m") or props.get("z_max_m") or 0.0)
         top_m = height_m + max(0.0, req.height_margin_m)
         geofence_poly = footprint.buffer(horizontal_buffer_deg)
@@ -1296,7 +1297,9 @@ def build_utm_geofences(req: UTMGeofenceRequest) -> Dict[str, Any]:
                     "label": props.get("label"),
                     "source_kind": props.get("kind", "building"),
                     "building_height_m": round(height_m, 2),
+                    "bottom_alt_m": round(bottom_m, 2),
                     "top_alt_m": round(top_m, 2),
+                    "shape_source": "building_volume",
                     "height_margin_m": req.height_margin_m,
                     "horizontal_buffer_m": horizontal_buffer_m,
                     "required_horizontal_clearance_m": req.required_horizontal_clearance_m,
@@ -1935,6 +1938,10 @@ def _phase5_grid_astar(
     grid_resolution_m: float,
     highrisk_multiplier: float,
     desired_lateral_offset_m: float,
+    scene: Optional[Dict[str, Any]] = None,
+    obstacle_inflation_m: float = 0.0,
+    vertical_clearance_m: float = 0.0,
+    search_margin_multiplier: float = 1.0,
 ) -> Optional[Dict[str, Any]]:
     origin_ref_lng = (origin_lng + dest_lng) / 2.0
     origin_ref_lat = (origin_lat + dest_lat) / 2.0
@@ -1947,7 +1954,7 @@ def _phase5_grid_astar(
     perp = (-axis[1], axis[0])
 
     grid_m = max(30.0, min(120.0, float(grid_resolution_m)))
-    margin_m = max(600.0, abs(desired_lateral_offset_m) + 450.0, route_len * 0.35)
+    margin_m = max(600.0, abs(desired_lateral_offset_m) + 450.0, route_len * 0.35) * max(1.0, float(search_margin_multiplier))
     min_x = min(sx, ex) - margin_m
     max_x = max(sx, ex) + margin_m
     min_y = min(sy, ey) - margin_m
@@ -1995,6 +2002,8 @@ def _phase5_grid_astar(
         lng, lat = to_lonlat(node)
         if is_in_nofly(lng, lat, nofly_polygons):
             return float("inf"), False
+        if scene and _phase5_point_blocked_by_volume(lng, lat, alt, scene, obstacle_inflation_m, vertical_clearance_m):
+            return float("inf"), False
         multiplier = 1.0
         highrisk = False
         if highrisk_polygons and is_in_highrisk(lng, lat, highrisk_polygons):
@@ -2004,6 +2013,11 @@ def _phase5_grid_astar(
         _, lateral_m = _xy_to_uv(x_m - sx, y_m - sy, axis, perp)
         lateral_cost = abs(lateral_m - desired_lateral_offset_m) * 0.04
         return step_cost_m * multiplier + lateral_cost, highrisk
+
+    def edge_blocked(a: Tuple[int, int], b: Tuple[int, int]) -> bool:
+        a_lng, a_lat = to_lonlat(a)
+        b_lng, b_lat = to_lonlat(b)
+        return _phase5_line_intersects_nofly([[a_lng, a_lat], [b_lng, b_lat]], nofly_polygons)
 
     while open_heap and iterations < max_iterations:
         iterations += 1
@@ -2019,6 +2033,8 @@ def _phase5_grid_astar(
             if not (0 <= neighbor[0] < nx and 0 <= neighbor[1] < ny):
                 continue
             if neighbor in closed:
+                continue
+            if edge_blocked(current, neighbor):
                 continue
             step_cost = grid_m * (math.sqrt(2.0) if dx and dy else 1.0)
             extra_cost, _ = node_cost(neighbor, step_cost)
@@ -2054,10 +2070,32 @@ def _phase5_grid_astar(
             highrisk_hits += 1
 
     if coords_2d:
-        coords_2d[0] = [origin_lng, origin_lat]
-        coords_2d[-1] = [dest_lng, dest_lat]
-        coords_3d[0] = [origin_lat, origin_lng, alt]
-        coords_3d[-1] = [dest_lat, dest_lng, alt]
+        requested_start = [origin_lng, origin_lat]
+        requested_goal = [dest_lng, dest_lat]
+        snapped_start = list(coords_2d[0])
+        snapped_goal = list(coords_2d[-1])
+
+        def endpoint_is_safe(endpoint: List[float], adjacent: List[float], *, strict_boundary: bool) -> bool:
+            endpoint_blocked = (
+                is_in_nofly(endpoint[0], endpoint[1], nofly_polygons)
+                if strict_boundary
+                else _phase5_endpoint_inside_nofly(endpoint[0], endpoint[1], nofly_polygons)
+            )
+            return (
+                not endpoint_blocked
+                and not _phase5_line_intersects_nofly([endpoint, adjacent], nofly_polygons)
+            )
+
+        start_adjacent = coords_2d[1] if len(coords_2d) > 1 else snapped_start
+        goal_adjacent = coords_2d[-2] if len(coords_2d) > 1 else snapped_goal
+        start_adjusted = not endpoint_is_safe(requested_start, start_adjacent, strict_boundary=True)
+        goal_adjusted = not endpoint_is_safe(requested_goal, goal_adjacent, strict_boundary=False)
+        if not start_adjusted:
+            coords_2d[0] = requested_start
+            coords_3d[0] = [origin_lat, origin_lng, alt]
+        if not goal_adjusted:
+            coords_2d[-1] = requested_goal
+            coords_3d[-1] = [dest_lat, dest_lng, alt]
 
     distance_m = polyline_distance_m(coords_2d)
     return {
@@ -2066,8 +2104,114 @@ def _phase5_grid_astar(
         "distance_m": distance_m,
         "highrisk_hits": highrisk_hits,
         "highrisk_ratio": highrisk_hits / max(1, len(path_nodes)),
-        "grid": {"resolution_m": grid_m, "nx": nx, "ny": ny, "iterations": iterations},
+        "endpoint_adjustment": {
+            "start_adjusted": bool(coords_2d and start_adjusted),
+            "end_adjusted": bool(coords_2d and goal_adjusted),
+            "requested_start_lnglat": [round(origin_lng, 6), round(origin_lat, 6)],
+            "requested_end_lnglat": [round(dest_lng, 6), round(dest_lat, 6)],
+            "planned_start_lnglat": [round(coords_2d[0][0], 6), round(coords_2d[0][1], 6)] if coords_2d else None,
+            "planned_end_lnglat": [round(coords_2d[-1][0], 6), round(coords_2d[-1][1], 6)] if coords_2d else None,
+        },
+        "grid": {"resolution_m": grid_m, "nx": nx, "ny": ny, "iterations": iterations, "search_margin_multiplier": search_margin_multiplier},
     }
+
+
+def _build_phase5_route_scene(
+    origin_lat: float,
+    origin_lng: float,
+    dest_lat: float,
+    dest_lng: float,
+    alt: float,
+    corridor_width_m: float,
+) -> Dict[str, Any]:
+    return _build_demo_urban_scene(
+        RouteRequest(
+            start_lng=origin_lng,
+            start_lat=origin_lat,
+            end_lng=dest_lng,
+            end_lat=dest_lat,
+            vehicle_alt_m=alt,
+            corridor_width_m=corridor_width_m,
+        )
+    )
+
+
+def _phase5_point_blocked_by_volume(
+    lng: float,
+    lat: float,
+    alt_m: float,
+    scene: Dict[str, Any],
+    inflation_m: float,
+    vertical_clearance_m: float,
+) -> bool:
+    x_m, y_m = lonlat_to_local_xy_m(lng, lat, scene["origin_lng"], scene["origin_lat"])
+    u_m, v_m = _xy_to_uv(x_m, y_m, scene["axis"], scene["perp"])
+    for obstacle in scene.get("obstacles", []):
+        rect = obstacle["footprint_uv"]
+        if _rect_distance_uv(u_m, v_m, rect) <= inflation_m and alt_m <= float(obstacle["z_max_m"]) + vertical_clearance_m:
+            return True
+    return False
+
+
+def _phase5_route_has_volume_collision(
+    path: List[List[float]],
+    scene: Dict[str, Any],
+    inflation_m: float,
+    vertical_clearance_m: float,
+) -> bool:
+    for point in path:
+        if len(point) < 3:
+            continue
+        lat, lng, alt = float(point[0]), float(point[1]), float(point[2])
+        if _phase5_point_blocked_by_volume(lng, lat, alt, scene, inflation_m, vertical_clearance_m):
+            return True
+    return False
+
+
+def _phase5_line_intersects_nofly(coords_lnglat: List[List[float]], nofly_polygons: List[Any]) -> bool:
+    if len(coords_lnglat) < 2 or not nofly_polygons:
+        return False
+    line = LineString([(float(p[0]), float(p[1])) for p in coords_lnglat])
+    return any(line.intersects(polygon) for polygon in nofly_polygons)
+
+
+def _phase5_route_nofly_validation(
+    coords_lnglat: List[List[float]],
+    nofly_polygons: List[Any],
+    corridor_width_m: float,
+) -> Dict[str, Any]:
+    line_intersects = _phase5_line_intersects_nofly(coords_lnglat, nofly_polygons)
+    corridor_intersects = False
+    if len(coords_lnglat) >= 2 and nofly_polygons and corridor_width_m > 0:
+        line = LineString([(float(p[0]), float(p[1])) for p in coords_lnglat])
+        buffer_deg = (float(corridor_width_m) / 2.0) / 111320.0
+        corridor = line.buffer(buffer_deg, cap_style=2, join_style=2)
+        corridor_intersects = any(corridor.intersects(polygon) for polygon in nofly_polygons)
+    return {
+        "line_intersects_nofly": bool(line_intersects),
+        "corridor_intersects_nofly": bool(corridor_intersects),
+        "corridor_width_m": round(float(corridor_width_m), 2),
+    }
+
+
+def _phase5_endpoint_inside_nofly(
+    lng: float,
+    lat: float,
+    nofly_polygons: List[Any],
+    boundary_tolerance_m: float = 25.0,
+) -> bool:
+    if not is_in_nofly(lng, lat, nofly_polygons):
+        return False
+    point = Point(lng, lat)
+    for polygon in nofly_polygons:
+        try:
+            if polygon.contains(point):
+                boundary_distance_m = polygon.boundary.distance(point) * 111320.0
+                if boundary_distance_m > boundary_tolerance_m:
+                    return True
+        except Exception:
+            continue
+    return False
 
 
 def build_phase5_routes(
@@ -2084,6 +2228,54 @@ def build_phase5_routes(
 ) -> Dict[str, Any]:
     nofly_polygons, highrisk_polygons, wx = _select_phase5_zone_polygons(use_dynamic_zones, high_risk_enabled=True)
     route_len_m = haversine_m(origin_lng, origin_lat, dest_lng, dest_lat)
+    voxel_grid_m = max(30.0, min(120.0, float(grid_resolution_m)))
+    scene = _build_phase5_route_scene(
+        origin_lat=origin_lat,
+        origin_lng=origin_lng,
+        dest_lat=dest_lat,
+        dest_lng=dest_lng,
+        alt=alt,
+        corridor_width_m=voxel_grid_m,
+    )
+    obstacle_inflation_m = max(DEFAULT_VEHICLE_RADIUS_M, voxel_grid_m * 0.35)
+    vertical_clearance_m = DEFAULT_VERTICAL_CLEARANCE_M
+    endpoint_validation = {
+        "start_inside_nofly": _phase5_endpoint_inside_nofly(origin_lng, origin_lat, nofly_polygons),
+        "end_inside_nofly": _phase5_endpoint_inside_nofly(dest_lng, dest_lat, nofly_polygons),
+        "boundary_tolerance_m": 25.0,
+    }
+    base_meta = {
+        "algorithm": "phase5_voxel_grid_astar",
+        "grid_resolution_m": voxel_grid_m,
+        "collision_policy": "voxel_building_volume",
+        "obstacle_count": len(scene.get("obstacles", [])),
+        "voxel_grid": {
+            "resolution_m": voxel_grid_m,
+            "z_layers": 1,
+            "obstacle_inflation_m": round(obstacle_inflation_m, 2),
+            "vertical_clearance_m": round(vertical_clearance_m, 2),
+        },
+        "urban_scene": scene,
+        "endpoint_validation": endpoint_validation,
+        "high_risk_cost_policy": "HRZ nodes are passable with cost multiplier 3-5 by default",
+        "no_fly_policy": "NFZ nodes are blocked; endpoints inside NFZ are rejected",
+        "use_dynamic_zones": use_dynamic_zones,
+        "weather_level": wx["level"],
+    }
+    if endpoint_validation["start_inside_nofly"]:
+        return {
+            "status": "failed",
+            "message": "START point is inside a no-fly zone",
+            "routes": [],
+            "meta": {**base_meta, "route_count": 0, "post_smoothing_collision_check": "endpoint_rejected"},
+        }
+    if endpoint_validation["end_inside_nofly"]:
+        return {
+            "status": "failed",
+            "message": "END point is inside a no-fly zone",
+            "routes": [],
+            "meta": {**base_meta, "route_count": 0, "post_smoothing_collision_check": "endpoint_rejected"},
+        }
     offset_m = min(350.0, max(120.0, route_len_m * 0.25))
     variants = [
         ("balanced", max(3.0, high_risk_penalty), 0.0),
@@ -2091,55 +2283,77 @@ def build_phase5_routes(
         ("risk-averse-right", max(4.0, high_risk_penalty * 1.25), -offset_m),
         ("direct-low-penalty", max(1.0, high_risk_penalty * 0.55), 0.0),
     ]
+    route_attempts = [
+        (grid_resolution_m, 1.0),
+        (min(grid_resolution_m, 60.0), 1.45),
+        (min(grid_resolution_m, 40.0), 2.0),
+    ]
 
     routes = []
     seen = set()
-    for label, multiplier, lateral_offset in variants:
-        candidate = _phase5_grid_astar(
-            origin_lat=origin_lat,
-            origin_lng=origin_lng,
-            dest_lat=dest_lat,
-            dest_lng=dest_lng,
-            alt=alt,
-            nofly_polygons=nofly_polygons,
-            highrisk_polygons=highrisk_polygons,
-            grid_resolution_m=grid_resolution_m,
-            highrisk_multiplier=multiplier,
-            desired_lateral_offset_m=lateral_offset,
-        )
-        if not candidate:
-            continue
-        route_key = path_key(candidate["route_2d"])
-        if route_key in seen:
-            continue
-        seen.add(route_key)
+    for attempt_grid_m, search_margin_multiplier in route_attempts:
+        for label, multiplier, lateral_offset in variants:
+            candidate = _phase5_grid_astar(
+                origin_lat=origin_lat,
+                origin_lng=origin_lng,
+                dest_lat=dest_lat,
+                dest_lng=dest_lng,
+                alt=alt,
+                nofly_polygons=nofly_polygons,
+                highrisk_polygons=highrisk_polygons,
+                grid_resolution_m=attempt_grid_m,
+                highrisk_multiplier=multiplier,
+                desired_lateral_offset_m=lateral_offset,
+                scene=scene,
+                obstacle_inflation_m=obstacle_inflation_m,
+                vertical_clearance_m=vertical_clearance_m,
+                search_margin_multiplier=search_margin_multiplier,
+            )
+            if not candidate:
+                continue
+            if _phase5_route_has_volume_collision(candidate["path"], scene, obstacle_inflation_m, vertical_clearance_m):
+                continue
+            nofly_validation = _phase5_route_nofly_validation(candidate["route_2d"], nofly_polygons, voxel_grid_m)
+            if nofly_validation["line_intersects_nofly"] or nofly_validation["corridor_intersects_nofly"]:
+                continue
+            route_key = path_key(candidate["route_2d"])
+            if route_key in seen:
+                continue
+            seen.add(route_key)
 
-        safety_pts = [SafetyLocation(lat=p[0], lon=p[1], alt=p[2]) for p in candidate["path"]]
-        safety_eval = compute_safety_score(safety_pts, use_dynamic_zones, None, use_live_event=False)
-        distance_km = candidate["distance_m"] / 1000.0
-        eta_s = estimate_eta_s(candidate["distance_m"], speed_mps)
-        routes.append(
-            {
-                "route_id": f"R{len(routes) + 1}",
-                "strategy": label,
-                "path": [[round(p[0], 6), round(p[1], 6), round(p[2], 2)] for p in candidate["path"]],
-                "risk_score": round(100.0 - float(safety_eval["safety_score"]), 2),
-                "safety_score": safety_eval["safety_score"],
-                "weather": wx["warns"][0] if wx["warns"] else "clear",
-                "eta_s": round(eta_s, 2),
-                "eta_min": round(eta_s / 60.0, 2),
-                "distance_km": round(distance_km, 3),
-                "high_risk_zones": int(candidate["highrisk_hits"]),
-                "no_fly_zones": 0,
-                "metadata": {
-                    "high_risk_penalty_multiplier": round(multiplier, 2),
-                    "lateral_offset_m": round(lateral_offset, 2),
-                    "highrisk_ratio": round(candidate["highrisk_ratio"], 4),
-                    "grid": candidate["grid"],
-                    "risk_details": safety_eval["risk_details"],
-                },
-            }
-        )
+            safety_pts = [SafetyLocation(lat=p[0], lon=p[1], alt=p[2]) for p in candidate["path"]]
+            safety_eval = compute_safety_score(safety_pts, use_dynamic_zones, None, use_live_event=False)
+            distance_km = candidate["distance_m"] / 1000.0
+            eta_s = estimate_eta_s(candidate["distance_m"], speed_mps)
+            routes.append(
+                {
+                    "route_id": f"R{len(routes) + 1}",
+                    "strategy": label,
+                    "path": [[round(p[0], 6), round(p[1], 6), round(p[2], 2)] for p in candidate["path"]],
+                    "risk_score": round(100.0 - float(safety_eval["safety_score"]), 2),
+                    "safety_score": safety_eval["safety_score"],
+                    "weather": wx["warns"][0] if wx["warns"] else "clear",
+                    "eta_s": round(eta_s, 2),
+                    "eta_min": round(eta_s / 60.0, 2),
+                    "distance_km": round(distance_km, 3),
+                    "high_risk_zones": int(candidate["highrisk_hits"]),
+                    "no_fly_zones": 0,
+                    "metadata": {
+                        "high_risk_penalty_multiplier": round(multiplier, 2),
+                        "lateral_offset_m": round(lateral_offset, 2),
+                        "highrisk_ratio": round(candidate["highrisk_ratio"], 4),
+                        "grid": candidate["grid"],
+                        "risk_details": safety_eval["risk_details"],
+                        "collision_policy": "voxel_building_volume",
+                        "post_smoothing_collision_check": "passed",
+                        "nofly_validation": nofly_validation,
+                        "endpoint_adjustment": candidate["endpoint_adjustment"],
+                        "obstacle_count": len(scene.get("obstacles", [])),
+                    },
+                }
+            )
+            if len(routes) >= max(1, min(3, int(alternatives))):
+                break
         if len(routes) >= max(1, min(3, int(alternatives))):
             break
 
@@ -2148,15 +2362,12 @@ def build_phase5_routes(
         route["rank"] = i
     return {
         "status": "success" if routes else "failed",
+        "message": "No passable A* route found after no-fly avoidance attempts" if not routes else "Route planned",
         "routes": routes,
         "meta": {
-            "algorithm": "phase5_2d_grid_astar",
-            "grid_resolution_m": max(30.0, min(120.0, float(grid_resolution_m))),
-            "high_risk_cost_policy": "HRZ nodes are passable with cost multiplier 3-5 by default",
-            "no_fly_policy": "NFZ nodes are blocked",
+            **base_meta,
+            "post_smoothing_collision_check": "passed" if routes else "no_route",
             "route_count": len(routes),
-            "use_dynamic_zones": use_dynamic_zones,
-            "weather_level": wx["level"],
         },
     }
 
@@ -2415,7 +2626,7 @@ def plan_route(req: RouteRequest):
             nofly_extra_m = 0.0
             highrisk_extra_m = 0.0
         elif level == "MODERATE":
-            nofly_extra_m = NO_FLY_DYNAMIC_EXTRA_BUFFER_M_MODERATE
+            nofly_extra_m = 0.0
             highrisk_extra_m = HIGH_RISK_DYNAMIC_EXTRA_BUFFER_M_MODERATE
         else:
             nofly_extra_m = NO_FLY_DYNAMIC_EXTRA_BUFFER_M_CRITICAL

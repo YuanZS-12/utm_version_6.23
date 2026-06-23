@@ -53,3 +53,36 @@ def test_phase6_geofence_geometry_uses_3d_coordinates() -> None:
         first = coords[0][0][0]
     assert len(first) == 3
     assert first[2] == feature["properties"]["top_alt_m"]
+
+
+def test_phase6_geofence_marks_building_volume_shape_source() -> None:
+    result = api.build_utm_geofences(
+        api.UTMGeofenceRequest(
+            path=_path(),
+            route_buffer_m=200,
+            horizontal_buffer_m=25,
+            height_margin_m=20,
+            corridor_width_m=100,
+        )
+    )
+
+    assert result["status"] == "success"
+    feature = result["geofences"]["features"][0]
+    props = feature["properties"]
+    assert props["shape_source"] == "building_volume"
+    assert props["bottom_alt_m"] >= 0
+    assert props["top_alt_m"] > props["bottom_alt_m"]
+    assert props["source_kind"] in {"building", "bridge"}
+
+
+def test_polygon_with_altitude_preserves_multipolygon_geometry() -> None:
+    from shapely.geometry import MultiPolygon, Polygon
+
+    poly_a = Polygon([(0, 0), (1, 0), (1, 1), (0, 0)])
+    poly_b = Polygon([(3, 3), (4, 3), (4, 4), (3, 3)])
+    geom = api._polygon_with_altitude(MultiPolygon([poly_a, poly_b]), 88.5)
+
+    assert geom["type"] == "MultiPolygon"
+    assert len(geom["coordinates"]) == 2
+    assert geom["coordinates"][0][0][0][2] == 88.5
+    assert geom["coordinates"][1][0][0][2] == 88.5

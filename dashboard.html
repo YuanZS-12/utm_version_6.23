@@ -181,7 +181,7 @@
             bottom: 16px;
             z-index: 10;
             display: grid;
-            grid-template-columns: minmax(260px, 1fr) minmax(360px, 1.35fr) 160px;
+            grid-template-columns: minmax(360px, 1fr) 160px;
             gap: 12px;
             padding: 12px;
             border: 1px solid var(--border);
@@ -190,31 +190,6 @@
             box-shadow: 0 18px 50px rgba(0,0,0,0.36);
             backdrop-filter: blur(16px);
         }
-
-        .route-list {
-            display: flex;
-            gap: 8px;
-            overflow-x: auto;
-            padding-bottom: 2px;
-        }
-
-        .route-card {
-            flex: 0 0 138px;
-            min-height: 84px;
-            border-radius: 6px;
-            border: 1px solid rgba(255,255,255,0.12);
-            background: rgba(255,255,255,0.05);
-            padding: 9px;
-            cursor: pointer;
-        }
-
-        .route-card.selected {
-            border-color: rgba(26,115,232,0.9);
-            background: rgba(26,115,232,0.20);
-        }
-
-        .route-card .name { font-weight: 760; font-size: 0.82rem; }
-        .route-card .detail { margin-top: 4px; color: var(--muted); font-size: 0.72rem; line-height: 1.35; }
 
         .metrics {
             display: grid;
@@ -328,12 +303,12 @@
         <div class="field-grid">
             <div class="field">
                 <label for="origin-search">START</label>
-                <input id="origin-search" list="origin-options" value="Central Ferry Pier" autocomplete="off">
+                <input id="origin-search" list="origin-options" value="West Kowloon safe demo start" autocomplete="off">
                 <datalist id="origin-options"></datalist>
             </div>
             <div class="field">
                 <label for="dest-search">END</label>
-                <input id="dest-search" list="dest-options" value="Hong Kong Park" autocomplete="off">
+                <input id="dest-search" list="dest-options" value="Kowloon safe demo end" autocomplete="off">
                 <datalist id="dest-options"></datalist>
             </div>
         </div>
@@ -346,11 +321,11 @@
         <div class="coord-row">
             <div class="field">
                 <label for="origin-lat">START LAT</label>
-                <input id="origin-lat" value="22.2879">
+                <input id="origin-lat" value="22.305">
             </div>
             <div class="field">
                 <label for="origin-lng">START LNG</label>
-                <input id="origin-lng" value="114.1588">
+                <input id="origin-lng" value="114.096">
             </div>
             <div class="field">
                 <label for="alt-m">ALT M</label>
@@ -358,11 +333,11 @@
             </div>
             <div class="field">
                 <label for="dest-lat">END LAT</label>
-                <input id="dest-lat" value="22.2773">
+                <input id="dest-lat" value="22.305">
             </div>
             <div class="field">
                 <label for="dest-lng">END LNG</label>
-                <input id="dest-lng" value="114.1618">
+                <input id="dest-lng" value="114.114">
             </div>
             <div class="field">
                 <label for="grid-m">GRID M</label>
@@ -380,15 +355,6 @@
     <div id="toast" class="toast">Ready for 2D route planning.</div>
 
     <section class="bottom-panel" aria-label="Route details">
-        <div>
-            <div class="route-list" id="route-list">
-                <div class="route-card selected">
-                    <div class="name">No route</div>
-                    <div class="detail">Generate a route to view alternatives.</div>
-                </div>
-            </div>
-        </div>
-
         <div class="metrics">
             <div class="metric"><span class="k">RISK</span><span class="v" id="metric-risk">--</span></div>
             <div class="metric"><span class="k">WEATHER</span><span class="v" id="metric-weather">--</span></div>
@@ -418,11 +384,13 @@
             } catch (_error) {}
         }
 
-        const API_BASE = (
-            new URLSearchParams(window.location.search).get('apiBase')
-            || safeStorageGet('utm_api_base')
-            || 'http://127.0.0.1:8000'
-        ).replace(/\/+$/, '');
+        const API_BASE_CANDIDATES = Array.from(new Set([
+            new URLSearchParams(window.location.search).get('apiBase'),
+            safeStorageGet('utm_api_base'),
+            'http://127.0.0.1:8000',
+            'http://127.0.0.1:8010'
+        ].filter(Boolean).map((base) => base.replace(/\/+$/, ''))));
+        let API_BASE = API_BASE_CANDIDATES[0];
 
         const HONG_KONG_BOUNDS = {
             southwest: [113.8, 22.1],
@@ -432,7 +400,7 @@
             minZoom: 10.0,
             maxZoom: 16.5
         };
-        const routeColors = ['#1a73e8', '#00c781', '#ffb020'];
+        const routeColors = ['#1a73e8'];
         let map;
         let markers = [];
         let currentRoutes = [];
@@ -441,12 +409,35 @@
         let noFlyPopup = null;
         let pointPickMode = 'origin';
 
-        function apiUrl(path) {
-            return `${API_BASE}${path.startsWith('/') ? path : `/${path}`}`;
+        function apiUrl(path, base = API_BASE) {
+            return `${base}${path.startsWith('/') ? path : `/${path}`}`;
+        }
+
+        async function fetchApi(path, options) {
+            let lastError = null;
+            const bases = Array.from(new Set([API_BASE, ...API_BASE_CANDIDATES]));
+            for (const base of bases) {
+                try {
+                    const response = await fetch(apiUrl(path, base), options);
+                    API_BASE = base;
+                    safeStorageSet('utm_api_base', base);
+                    return response;
+                } catch (error) {
+                    lastError = error;
+                }
+            }
+            throw lastError || new Error('API unavailable');
         }
 
         function setToast(message) {
             document.getElementById('toast').innerText = message;
+        }
+
+        function routePlanningMessage(message) {
+            if (message === 'START point is inside a no-fly zone') return '起点不能设置在禁飞区内，请重新选择起点。';
+            if (message === 'END point is inside a no-fly zone') return '终点不能设置在禁飞区内，请重新选择终点。';
+            if (message && message.includes('No passable A* route')) return '未找到可绕开禁飞区的路线，请尝试调整起终点或减小 GRID M。';
+            return message || 'No route returned';
         }
 
         function setApiStatus(online) {
@@ -534,7 +525,6 @@
                 const source = map && map.getSource(`route-${idx}`);
                 if (source) source.setData({ type: 'FeatureCollection', features: [] });
             });
-            renderRouteList();
             ['metric-risk', 'metric-weather', 'metric-eta', 'metric-distance', 'metric-hrz', 'metric-nfz'].forEach((id) => setMetric(id, '--'));
             document.getElementById('simulate-btn').disabled = true;
         }
@@ -587,7 +577,7 @@
 
         async function loadNoFlyZones() {
             try {
-                const response = await fetch(apiUrl('/api/v1/zones/dynamic'));
+                const response = await fetchApi('/api/v1/zones/dynamic');
                 const payload = await response.json();
                 if (payload.status !== 'success' || !payload.data || !payload.data.nofly) {
                     throw new Error(payload.message || 'No no-fly zone data returned');
@@ -678,11 +668,10 @@
                         layout: { 'line-cap': 'round', 'line-join': 'round' },
                         paint: {
                             'line-color': routeColors[idx],
-                            'line-width': idx === selectedRouteIndex ? 7 : 4,
-                            'line-opacity': idx === selectedRouteIndex ? 0.95 : 0.48
+                            'line-width': 7,
+                            'line-opacity': 0.95
                         }
                     });
-                    map.on('click', sourceId, () => selectRoute(idx));
                     map.on('mouseenter', sourceId, () => { map.getCanvas().style.cursor = 'pointer'; });
                     map.on('mouseleave', sourceId, () => { map.getCanvas().style.cursor = ''; });
                 }
@@ -690,7 +679,7 @@
         }
 
         function renderRoutes(routes) {
-            currentRoutes = routes || [];
+            currentRoutes = (routes || []).slice(0, 1);
             selectedRouteIndex = 0;
             ensureRouteSources();
             routeColors.forEach((_, idx) => {
@@ -701,39 +690,13 @@
                     features: route ? [routeToGeoJSON(route)] : []
                 });
             });
-            renderRouteList();
             selectRoute(0);
             fitRouteBounds();
-        }
-
-        function renderRouteList() {
-            const el = document.getElementById('route-list');
-            if (!currentRoutes.length) {
-                el.innerHTML = '<div class="route-card selected"><div class="name">No route</div><div class="detail">Generate a route to view alternatives.</div></div>';
-                return;
-            }
-            el.innerHTML = currentRoutes.map((route, idx) => `
-                <div class="route-card ${idx === selectedRouteIndex ? 'selected' : ''}" data-route-index="${idx}">
-                    <div class="name">${route.route_id} · ${route.strategy}</div>
-                    <div class="detail">${route.distance_km} km<br>${formatEta(route.eta_s)} · risk ${route.risk_score}</div>
-                </div>
-            `).join('');
-            el.querySelectorAll('.route-card').forEach((card) => {
-                card.addEventListener('click', () => selectRoute(Number(card.dataset.routeIndex)));
-            });
         }
 
         function selectRoute(idx) {
             if (!currentRoutes[idx]) return;
             selectedRouteIndex = idx;
-            currentRoutes.forEach((_route, routeIdx) => {
-                const layerId = `route-${routeIdx}`;
-                if (map.getLayer(layerId)) {
-                    map.setPaintProperty(layerId, 'line-width', routeIdx === idx ? 7 : 4);
-                    map.setPaintProperty(layerId, 'line-opacity', routeIdx === idx ? 0.95 : 0.48);
-                }
-            });
-            renderRouteList();
             const route = currentRoutes[idx];
             setMetric('metric-risk', `${route.risk_score}/100`);
             setMetric('metric-weather', route.weather || 'clear');
@@ -742,7 +705,7 @@
             setMetric('metric-hrz', `${route.high_risk_zones || 0}`);
             setMetric('metric-nfz', `${route.no_fly_zones || 0}`);
             document.getElementById('simulate-btn').disabled = false;
-            setToast(`Selected ${route.route_id}: ${route.strategy}`);
+            setToast(`Route planned: ${route.distance_km} km · ${formatEta(route.eta_s)} · risk ${route.risk_score}`);
         }
 
         function fitRouteBounds() {
@@ -768,17 +731,17 @@
                     dest_lng: String(readNumber('dest-lng')),
                     alt: String(readNumber('alt-m')),
                     grid_resolution_m: String(readNumber('grid-m')),
-                    alternatives: '3',
+                    alternatives: '1',
                     use_dynamic_zones: 'true'
                 });
-                const response = await fetch(apiUrl(`/api/v1/utm/route?${params.toString()}`));
+                const response = await fetchApi(`/api/v1/utm/route?${params.toString()}`);
                 const payload = await response.json();
                 if (payload.status !== 'success' || !Array.isArray(payload.routes)) {
-                    throw new Error(payload.message || 'No route returned');
+                    throw new Error(routePlanningMessage(payload.message));
                 }
                 setApiStatus(true);
                 renderRoutes(payload.routes);
-                setToast(`Planned ${payload.routes.length} route alternatives.`);
+                setToast('Planned optimal route.');
             } catch (error) {
                 setApiStatus(false);
                 setToast(`Route planning failed: ${error.message}`);
@@ -791,7 +754,7 @@
 
         async function checkApi() {
             try {
-                const response = await fetch(apiUrl('/api/v1/airspace/status'));
+                const response = await fetchApi('/api/v1/airspace/status');
                 const payload = await response.json();
                 setApiStatus(payload.status === 'success');
             } catch (_error) {
@@ -895,7 +858,7 @@
                 checkApi();
             });
             map.on('click', (event) => {
-                const interactiveLayers = ['nofly-fill', 'route-0', 'route-1', 'route-2'].filter((id) => map.getLayer(id));
+                const interactiveLayers = ['nofly-fill', 'route-0'].filter((id) => map.getLayer(id));
                 if (interactiveLayers.length && map.queryRenderedFeatures(event.point, { layers: interactiveLayers }).length) return;
                 updatePointFromMapClick(event.lngLat.lng, event.lngLat.lat);
             });

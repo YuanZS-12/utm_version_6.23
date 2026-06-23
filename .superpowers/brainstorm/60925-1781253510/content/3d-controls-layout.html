@@ -1,0 +1,47 @@
+<h2>3D Page Control Cleanup</h2>
+<p class="subtitle">Two options for removing duplicate buttons while keeping the existing planning/navigation workflow.</p>
+
+<div class="split">
+  <div class="mockup card" data-choice="a" onclick="toggleSelect(this)">
+    <div class="card-body">
+      <h3>A. Recommended: Primary Action + Menus</h3>
+      <div class="mockup">
+        <div class="mockup-header">KTT-18 UTM CORE</div>
+        <div class="mockup-body">
+          <div class="mock-nav">Layer toggles: NFZ · Risk · Fence · Buildings</div>
+          <div class="placeholder" style="height:66px;">Route summary, metrics, altitude chart</div>
+          <button class="mock-button">Generate Route</button>
+          <button class="mock-button">Start / Pause Flight</button>
+          <button class="mock-button">Route Actions ▾</button>
+          <button class="mock-button">View ▾</button>
+          <div class="placeholder" style="height:42px;">Timeline and altitude controls stay visible</div>
+        </div>
+      </div>
+      <p>Consolidates duplicate start/play buttons into one stateful flight control. Load route and reset move into dropdowns.</p>
+    </div>
+  </div>
+
+  <div class="mockup card" data-choice="b" onclick="toggleSelect(this)">
+    <div class="card-body">
+      <h3>B. Minimal: Keep Buttons, Group Rows</h3>
+      <div class="mockup">
+        <div class="mockup-header">KTT-18 UTM CORE</div>
+        <div class="mockup-body">
+          <div class="mock-nav">Layer toggles in current position</div>
+          <div class="placeholder" style="height:66px;">Route summary, metrics, altitude chart</div>
+          <button class="mock-button">Generate Route</button>
+          <button class="mock-button">Start Flight</button>
+          <button class="mock-button">Pause</button>
+          <button class="mock-button">Load 2D Route</button>
+          <button class="mock-button">Reset View</button>
+        </div>
+      </div>
+      <p>Less code churn, but the page still reads as button-heavy and duplicate functions remain visually separate.</p>
+    </div>
+  </div>
+</div>
+
+<div class="section">
+  <h3>Backend Design Direction</h3>
+  <p>Use the existing synthetic building scene as the shared obstacle source. Convert building/bridge volumes into a voxel occupancy grid for route search, sample route segments after smoothing, and emit geofences from the same obstacle footprints with real polygon buffers rather than centroid/ring inflation.</p>
+</div>
